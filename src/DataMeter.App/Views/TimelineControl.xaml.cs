@@ -29,6 +29,7 @@ public partial class TimelineControl : UserControl
         plot.DataBackground.Color = Color.FromHex("#181818");
         plot.Grid.MajorLineColor = Color.FromHex("#2E2E2E");
         plot.Axes.Color(Color.FromHex("#A0A0A0"));
+        plot.Axes.Right.MinimumSize = 20;
 
         plot.Axes.Bottom.TickGenerator = new NumericAutomatic
         {

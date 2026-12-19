@@ -333,12 +333,53 @@
                   VirtualizingPanel.IsVirtualizing="True"
                   VirtualizingPanel.VirtualizationMode="Recycling"
                   BorderThickness="0"
-                  Background="Transparent"
+                  Background="#181818"
+                  RowBackground="#1E1E1E"
+                  AlternatingRowBackground="#232323"
+                  Foreground="#F3F4F6"
+                  HorizontalGridLinesBrush="#2E2E2E"
                   RowDetailsVisibilityMode="Collapsed">
+          <DataGrid.ColumnHeaderStyle>
+            <Style TargetType="DataGridColumnHeader">
+              <Setter Property="Background" Value="#252525" />
+              <Setter Property="Foreground" Value="#D4D4D8" />
+              <Setter Property="FontSize" Value="12" />
+              <Setter Property="FontWeight" Value="SemiBold" />
+              <Setter Property="Padding" Value="8,6" />
+              <Setter Property="BorderBrush" Value="#333333" />
+              <Setter Property="BorderThickness" Value="0,0,0,1" />
+            </Style>
+          </DataGrid.ColumnHeaderStyle>
+
+          <DataGrid.CellStyle>
+            <Style TargetType="DataGridCell">
+              <Setter Property="Background" Value="Transparent" />
+              <Setter Property="Foreground" Value="#F3F4F6" />
+              <Setter Property="BorderThickness" Value="0" />
+              <Setter Property="Padding" Value="6,4" />
+              <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+              <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                  <Setter Property="Background" Value="#263B52" />
+                  <Setter Property="Foreground" Value="#FFFFFF" />
+                </Trigger>
+              </Style.Triggers>
+            </Style>
+          </DataGrid.CellStyle>
+
           <DataGrid.RowStyle>
-            <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+            <Style TargetType="DataGridRow">
+              <Setter Property="Background" Value="#1E1E1E" />
+              <Setter Property="Foreground" Value="#F3F4F6" />
               <Setter Property="DetailsVisibility" Value="Collapsed" />
               <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter Property="Background" Value="#2A2D32" />
+                </Trigger>
+                <Trigger Property="IsSelected" Value="True">
+                  <Setter Property="Background" Value="#263B52" />
+                  <Setter Property="Foreground" Value="#FFFFFF" />
+                </Trigger>
                 <DataTrigger Binding="{Binding IsExpanded}" Value="True">
                   <Setter Property="DetailsVisibility" Value="Visible" />
                 </DataTrigger>
