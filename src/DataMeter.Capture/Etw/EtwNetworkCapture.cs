@@ -161,11 +161,13 @@ public sealed class EtwNetworkCapture : INetworkCaptureSource
             sport = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(42, 2));
         }
 
-        // Kernel-Network encodes daddr/dport as the remote peer on Send, and saddr/sport as local.
-        // On Recv, saddr/sport is the remote sender and daddr/dport is local (per Win32 TCPIP event layout).
-        var (localAddr, localPort, remoteAddr, remotePort) = direction == TrafficDirection.Outbound
-            ? (saddr, sport, daddr, dport)
-            : (daddr, dport, saddr, sport);
+        // In Microsoft-Windows-Kernel-Network, TCP Send/Recv (10,11,26,27) always log local in saddr/sport
+        // and remote in daddr/dport (TCB tuple). Connectionless UDP Recv (43,59) logs IP-header src/dst
+        // so daddr/dport is local and saddr/sport is remote.
+        var isUdpRecv = protocol == TransportProtocol.Udp && direction == TrafficDirection.Inbound;
+        var (localAddr, localPort, remoteAddr, remotePort) = isUdpRecv
+            ? (daddr, dport, saddr, sport)
+            : (saddr, sport, daddr, dport);
 
         handler(new TrafficEvent(
             _clock.TimestampTicks,
