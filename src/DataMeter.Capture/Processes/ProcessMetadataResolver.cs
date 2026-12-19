@@ -45,8 +45,9 @@ public sealed class ProcessMetadataResolver : IProcessMetadataResolver
             ? Path.GetFileNameWithoutExtension(effectivePath)
             : $"PID {processId}";
 
-        var isServiceHost = string.Equals(processName, "svchost", StringComparison.OrdinalIgnoreCase);
-        var serviceNames = isServiceHost ? _serviceResolver.GetServiceNames(processId) : [];
+        var serviceNames = _serviceResolver.GetServiceNames(processId);
+        var isServiceHost = serviceNames.Count > 0
+            || string.Equals(processName, "svchost", StringComparison.OrdinalIgnoreCase);
 
         string displayName;
         if (isServiceHost && serviceNames.Count > 0)
