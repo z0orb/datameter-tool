@@ -1,0 +1,542 @@
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using DataMeter.App.Services;
+using DataMeter.Core.Abstractions;
+using DataMeter.Core.Engine;
+using DataMeter.Core.Formatting;
+using DataMeter.Core.Models;
+
+namespace DataMeter.App.ViewModels;
+
+public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
+{
+    private const string WifiSettingsUri = "ms-settings:network-wifi";
+    private const string EthernetSettingsUri = "ms-settings:network-ethernet";
+
+    private readonly SessionController _sessionController;
+    private readonly TrafficFilter _trafficFilter;
+    private readonly IAdapterMonitor _adapterMonitor;
+    private readonly IUiDispatcher _uiDispatcher;
+    private readonly ISystemSettingsLauncher _settingsLauncher;
+    private readonly IAppIconProvider _iconProvider;
+    private readonly Dictionary<string, LiveAppRowViewModel> _allRowsByKey = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<TimelinePoint> _timelineHistory = [];
+
+    private bool _updatingAdapters;
+    private bool _disposed;
+
+    public LiveSessionViewModel(
+        SessionController sessionController,
+        TrafficFilter trafficFilter,
+        IAdapterMonitor adapterMonitor,
+        IUiDispatcher uiDispatcher,
+        ISystemSettingsLauncher settingsLauncher,
+        IAppIconProvider iconProvider)
+    {
+        ArgumentNullException.ThrowIfNull(sessionController);
+        ArgumentNullException.ThrowIfNull(trafficFilter);
+        ArgumentNullException.ThrowIfNull(adapterMonitor);
+        ArgumentNullException.ThrowIfNull(uiDispatcher);
+        ArgumentNullException.ThrowIfNull(settingsLauncher);
+        ArgumentNullException.ThrowIfNull(iconProvider);
+
+        _sessionController = sessionController;
+        _trafficFilter = trafficFilter;
+        _adapterMonitor = adapterMonitor;
+        _uiDispatcher = uiDispatcher;
+        _settingsLauncher = settingsLauncher;
+        _iconProvider = iconProvider;
+
+        SortModes =
+        [
+            LiveAppSortMode.TotalBytes,
+            LiveAppSortMode.LiveRate,
+            LiveAppSortMode.DownloadBytes,
+            LiveAppSortMode.UploadBytes,
+            LiveAppSortMode.Name,
+        ];
+
+        _sessionState = _sessionController.State;
+
+        var initialAdapters = _adapterMonitor.CurrentAdapters;
+        _trafficFilter.UpdateAdapters(initialAdapters);
+        RebuildAdapterOptions(initialAdapters);
+        UpdateMeteredStatus(initialAdapters);
+        ApplyFilterOptions();
+
+        _adapterMonitor.AdaptersChanged += OnAdaptersChanged;
+        _sessionController.TickEmitted += OnTickEmitted;
+        _sessionController.StateChanged += OnStateChanged;
+    }
+
+    public ObservableCollection<AdapterOptionViewModel> AdapterOptions { get; } = [];
+    public ObservableCollection<LiveAppRowViewModel> Apps { get; } = [];
+    public IReadOnlyList<LiveAppSortMode> SortModes { get; }
+    public IReadOnlyList<TimelinePoint> TimelineHistory => _timelineHistory;
+
+    public event Action<TimelinePoint>? TimelinePointAdded;
+    public event Action? TimelineResetRequested;
+
+    [ObservableProperty]
+    private AdapterOptionViewModel? _selectedAdapter;
+
+    [ObservableProperty]
+    private MeteredStatus _meteredStatus = MeteredStatus.Unknown;
+
+    [ObservableProperty]
+    private string _meteredBadgeText = "Metered: Unknown";
+
+    [ObservableProperty]
+    private string _meteredSettingsUri = EthernetSettingsUri;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SessionStateLabel))]
+    [NotifyPropertyChangedFor(nameof(CanStart))]
+    [NotifyPropertyChangedFor(nameof(CanPause))]
+    [NotifyPropertyChangedFor(nameof(CanResume))]
+    [NotifyPropertyChangedFor(nameof(CanStop))]
+    [NotifyCanExecuteChangedFor(nameof(StartSessionCommand))]
+    [NotifyCanExecuteChangedFor(nameof(PauseSessionCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ResumeSessionCommand))]
+    [NotifyCanExecuteChangedFor(nameof(StopSessionCommand))]
+    private SessionState _sessionState;
+
+    public string SessionStateLabel => SessionState switch
+    {
+        SessionState.Running => "Logging",
+        SessionState.Paused => "Paused",
+        SessionState.Stopped => "Stopped",
+        _ => "Ready",
+    };
+
+    public bool CanStart => SessionState is SessionState.Idle or SessionState.Stopped;
+    public bool CanPause => SessionState == SessionState.Running;
+    public bool CanResume => SessionState == SessionState.Paused;
+    public bool CanStop => SessionState is SessionState.Running or SessionState.Paused;
+
+    [ObservableProperty]
+    private string _elapsedText = "00:00";
+
+    [ObservableProperty]
+    private string _liveDownRateText = "0 B/s";
+
+    [ObservableProperty]
+    private string _liveUpRateText = "0 B/s";
+
+    [ObservableProperty]
+    private string _totalBytesText = "0 B";
+
+    [ObservableProperty]
+    private string _totalBreakdownText = "↓ 0 B · ↑ 0 B";
+
+    [ObservableProperty]
+    private int _activeAppCount;
+
+    [ObservableProperty]
+    private long _droppedEventCount;
+
+    [ObservableProperty]
+    private bool _hasDroppedEvents;
+
+    [ObservableProperty]
+    private string _searchText = string.Empty;
+
+    [ObservableProperty]
+    private LiveAppSortMode _selectedSortMode = LiveAppSortMode.TotalBytes;
+
+    [ObservableProperty]
+    private bool _isFullSessionChart;
+
+    [ObservableProperty]
+    private bool _hasError;
+
+    [ObservableProperty]
+    private string _errorBannerTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _errorBannerMessage = string.Empty;
+
+    partial void OnSelectedAdapterChanged(AdapterOptionViewModel? value)
+    {
+        if (_updatingAdapters)
+        {
+            return;
+        }
+
+        ApplyFilterOptions();
+        UpdateMeteredStatus(_adapterMonitor.CurrentAdapters);
+    }
+
+    partial void OnSearchTextChanged(string value)
+    {
+        SyncVisibleRows();
+    }
+
+    partial void OnSelectedSortModeChanged(LiveAppSortMode value)
+    {
+        SyncVisibleRows();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanStart))]
+    private void StartSession()
+    {
+        ClearError();
+        ResetLiveDisplay();
+        ApplyFilterOptions();
+
+        try
+        {
+            _sessionController.Start();
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            SetError(
+                "Administrator Elevation Required",
+                $"Unable to start the ETW capture session ({ex.Message}). Relaunch DataMeter as Administrator via the UAC prompt.");
+        }
+        catch (Exception ex)
+        {
+            SetError(
+                "Unable to Start ETW Capture",
+                $"ETW session initialization failed: {ex.Message}. Check if another trace session hit the system limit, then try again.");
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanPause))]
+    private void PauseSession()
+    {
+        _sessionController.Pause();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanResume))]
+    private void ResumeSession()
+    {
+        _sessionController.Resume();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanStop))]
+    private void StopSession()
+    {
+        _sessionController.Stop();
+    }
+
+    [RelayCommand]
+    private void OpenMeteredSettings()
+    {
+        _settingsLauncher.OpenUri(MeteredSettingsUri);
+    }
+
+    [RelayCommand]
+    private void RefreshAdapters()
+    {
+        _adapterMonitor.Refresh();
+    }
+
+    [RelayCommand]
+    private void DismissError()
+    {
+        ClearError();
+    }
+
+    [RelayCommand]
+    private void SetChartWindow(bool fullSession)
+    {
+        IsFullSessionChart = fullSession;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _adapterMonitor.AdaptersChanged -= OnAdaptersChanged;
+        _sessionController.TickEmitted -= OnTickEmitted;
+        _sessionController.StateChanged -= OnStateChanged;
+    }
+
+    private void OnAdaptersChanged(IReadOnlyList<AdapterInfo> adapters)
+    {
+        _trafficFilter.UpdateAdapters(adapters);
+
+        _uiDispatcher.Invoke(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            RebuildAdapterOptions(adapters);
+            UpdateMeteredStatus(adapters);
+            ApplyFilterOptions();
+        });
+    }
+
+    private void OnStateChanged(SessionState state)
+    {
+        _uiDispatcher.Invoke(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            SessionState = state;
+        });
+    }
+
+    private void OnTickEmitted(SecondTickSnapshot snapshot)
+    {
+        _uiDispatcher.Invoke(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            ApplySnapshot(snapshot);
+        });
+    }
+
+    private void ApplySnapshot(SecondTickSnapshot snapshot)
+    {
+        const ByteUnitMode unitMode = ByteUnitMode.Decimal;
+
+        ElapsedText = DurationFormatter.FormatElapsed(snapshot.SecondOffset);
+        LiveDownRateText = ByteFormatter.FormatRate(snapshot.TickRxBytes, unitMode);
+        LiveUpRateText = ByteFormatter.FormatRate(snapshot.TickTxBytes, unitMode);
+
+        var totalBytes = snapshot.CumulativeRxBytes + snapshot.CumulativeTxBytes;
+        TotalBytesText = ByteFormatter.FormatBytes(totalBytes, unitMode);
+        TotalBreakdownText = $"↓ {ByteFormatter.FormatBytes(snapshot.CumulativeRxBytes, unitMode)} · ↑ {ByteFormatter.FormatBytes(snapshot.CumulativeTxBytes, unitMode)}";
+
+        DroppedEventCount = snapshot.DroppedEventCount;
+        HasDroppedEvents = snapshot.DroppedEventCount > 0;
+
+        // Update existing row instances in place to preserve selection, scroll position, and expansion.
+        foreach (var summary in snapshot.Apps)
+        {
+            if (_allRowsByKey.TryGetValue(summary.AppKey, out var existing))
+            {
+                existing.Update(summary, totalBytes, unitMode);
+            }
+            else
+            {
+                var icon = _iconProvider.GetIcon(summary.ExecutablePath);
+                var row = new LiveAppRowViewModel(summary, icon, totalBytes, unitMode);
+                _allRowsByKey[summary.AppKey] = row;
+            }
+        }
+
+        ActiveAppCount = _allRowsByKey.Count;
+        SyncVisibleRows();
+
+        var point = new TimelinePoint(
+            snapshot.SecondOffset,
+            snapshot.TickRxBytes / 1000.0,
+            snapshot.TickTxBytes / 1000.0);
+        _timelineHistory.Add(point);
+        TimelinePointAdded?.Invoke(point);
+    }
+
+    private void SyncVisibleRows()
+    {
+        var query = SearchText.Trim();
+        var hasQuery = query.Length > 0;
+
+        var filtered = new List<LiveAppRowViewModel>(_allRowsByKey.Count);
+        foreach (var row in _allRowsByKey.Values)
+        {
+            if (!hasQuery
+                || row.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || row.AppKey.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || row.ServiceNamesSummary.Contains(query, StringComparison.OrdinalIgnoreCase))
+            {
+                filtered.Add(row);
+            }
+        }
+
+        filtered.Sort(CompareRows);
+
+        var keepSet = new HashSet<LiveAppRowViewModel>(filtered);
+        for (var i = Apps.Count - 1; i >= 0; i--)
+        {
+            if (!keepSet.Contains(Apps[i]))
+            {
+                Apps.RemoveAt(i);
+            }
+        }
+
+        for (var targetIndex = 0; targetIndex < filtered.Count; targetIndex++)
+        {
+            var item = filtered[targetIndex];
+            var currentIndex = Apps.IndexOf(item);
+            if (currentIndex < 0)
+            {
+                Apps.Insert(targetIndex, item);
+            }
+            else if (currentIndex != targetIndex)
+            {
+                Apps.Move(currentIndex, targetIndex);
+            }
+        }
+    }
+
+    private int CompareRows(LiveAppRowViewModel a, LiveAppRowViewModel b)
+    {
+        var cmp = SelectedSortMode switch
+        {
+            LiveAppSortMode.LiveRate => b.RateTotalBps.CompareTo(a.RateTotalBps),
+            LiveAppSortMode.DownloadBytes => b.RxBytes.CompareTo(a.RxBytes),
+            LiveAppSortMode.UploadBytes => b.TxBytes.CompareTo(a.TxBytes),
+            LiveAppSortMode.Name => string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase),
+            _ => b.TotalBytes.CompareTo(a.TotalBytes),
+        };
+
+        return cmp != 0 ? cmp : string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void RebuildAdapterOptions(IReadOnlyList<AdapterInfo> adapters)
+    {
+        var previousMode = SelectedAdapter?.Mode ?? AdapterSelectionMode.AllInternetAdapters;
+        var previousId = SelectedAdapter?.AdapterId;
+
+        _updatingAdapters = true;
+        try
+        {
+            AdapterOptions.Clear();
+            AdapterOptions.Add(AdapterOptionViewModel.AllInternet);
+
+            var physical = new List<AdapterInfo>();
+            var virtualAdapters = new List<AdapterInfo>();
+
+            foreach (var adapter in adapters)
+            {
+                if (adapter.Kind == AdapterKind.Loopback)
+                {
+                    continue;
+                }
+
+                if (adapter.IsPhysicalInternet)
+                {
+                    physical.Add(adapter);
+                }
+                else
+                {
+                    virtualAdapters.Add(adapter);
+                }
+            }
+
+            foreach (var adapter in physical)
+            {
+                AdapterOptions.Add(AdapterOptionViewModel.FromAdapter(adapter));
+            }
+
+            foreach (var adapter in virtualAdapters)
+            {
+                AdapterOptions.Add(AdapterOptionViewModel.FromAdapter(adapter));
+            }
+
+            AdapterOptionViewModel? match = null;
+            if (previousMode == AdapterSelectionMode.SpecificAdapter && !string.IsNullOrEmpty(previousId))
+            {
+                match = AdapterOptions.FirstOrDefault(
+                    opt => opt.Mode == AdapterSelectionMode.SpecificAdapter
+                        && string.Equals(opt.AdapterId, previousId, StringComparison.OrdinalIgnoreCase));
+            }
+
+            SelectedAdapter = match ?? AdapterOptionViewModel.AllInternet;
+        }
+        finally
+        {
+            _updatingAdapters = false;
+        }
+    }
+
+    private void UpdateMeteredStatus(IReadOnlyList<AdapterInfo> adapters)
+    {
+        var selected = SelectedAdapter;
+        MeteredStatus status;
+        string uri;
+
+        if (selected is { Mode: AdapterSelectionMode.SpecificAdapter, Adapter: not null })
+        {
+            status = selected.Adapter.MeteredStatus;
+            uri = selected.Adapter.Kind == AdapterKind.Wifi ? WifiSettingsUri : EthernetSettingsUri;
+        }
+        else
+        {
+            var activePhysical = adapters
+                .Where(static a => a.IsUp && a.IsPhysicalInternet)
+                .ToList();
+
+            if (activePhysical.Any(static a => a.MeteredStatus == MeteredStatus.Unmetered))
+            {
+                status = MeteredStatus.Unmetered;
+            }
+            else if (activePhysical.Any(static a => a.MeteredStatus == MeteredStatus.Metered))
+            {
+                status = MeteredStatus.Metered;
+            }
+            else
+            {
+                status = MeteredStatus.Unknown;
+            }
+
+            uri = activePhysical.Any(static a => a.Kind == AdapterKind.Wifi)
+                ? WifiSettingsUri
+                : EthernetSettingsUri;
+        }
+
+        MeteredStatus = status;
+        MeteredBadgeText = status switch
+        {
+            MeteredStatus.Metered => "Metered",
+            MeteredStatus.Unmetered => "Unmetered — Windows Update may run",
+            _ => "Metered: Unknown",
+        };
+        MeteredSettingsUri = uri;
+    }
+
+    private void ApplyFilterOptions()
+    {
+        var selected = SelectedAdapter ?? AdapterOptionViewModel.AllInternet;
+        _trafficFilter.UpdateOptions(new TrafficFilterOptions(
+            selected.Mode,
+            selected.AdapterId,
+            ExcludePrivateLan: true));
+    }
+
+    private void ResetLiveDisplay()
+    {
+        _allRowsByKey.Clear();
+        Apps.Clear();
+        _timelineHistory.Clear();
+        ElapsedText = "00:00";
+        LiveDownRateText = "0 B/s";
+        LiveUpRateText = "0 B/s";
+        TotalBytesText = "0 B";
+        TotalBreakdownText = "↓ 0 B · ↑ 0 B";
+        ActiveAppCount = 0;
+        DroppedEventCount = 0;
+        HasDroppedEvents = false;
+        TimelineResetRequested?.Invoke();
+    }
+
+    private void SetError(string title, string message)
+    {
+        ErrorBannerTitle = title;
+        ErrorBannerMessage = message;
+        HasError = true;
+    }
+
+    private void ClearError()
+    {
+        HasError = false;
+        ErrorBannerTitle = string.Empty;
+        ErrorBannerMessage = string.Empty;
+    }
+}

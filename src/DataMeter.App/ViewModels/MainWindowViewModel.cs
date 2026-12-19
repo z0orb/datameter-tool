@@ -1,10 +1,21 @@
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DataMeter.Core.Models;
 
 namespace DataMeter.App.ViewModels;
 
-public partial class MainWindowViewModel : ObservableObject
+public partial class MainWindowViewModel : ObservableObject, IDisposable
 {
+    public MainWindowViewModel(LiveSessionViewModel liveSession)
+    {
+        ArgumentNullException.ThrowIfNull(liveSession);
+        LiveSession = liveSession;
+        LiveSession.PropertyChanged += OnLiveSessionPropertyChanged;
+    }
+
+    public LiveSessionViewModel LiveSession { get; }
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SectionTitle))]
     [NotifyPropertyChangedFor(nameof(SectionDescription))]
@@ -13,6 +24,13 @@ public partial class MainWindowViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsCompareSelected))]
     [NotifyPropertyChangedFor(nameof(IsSettingsSelected))]
     private NavigationSection _selectedSection = NavigationSection.Live;
+
+    public string StatusBarText => LiveSession.SessionState switch
+    {
+        SessionState.Running => "DataMeter · Logging · Read-Only ETW Monitor",
+        SessionState.Paused => "DataMeter · Paused · Read-Only ETW Monitor",
+        _ => "DataMeter · Ready · Read-Only ETW Monitor",
+    };
 
     public string SectionTitle => SelectedSection switch
     {
@@ -37,9 +55,22 @@ public partial class MainWindowViewModel : ObservableObject
     public bool IsCompareSelected => SelectedSection == NavigationSection.Compare;
     public bool IsSettingsSelected => SelectedSection == NavigationSection.Settings;
 
+    public void Dispose()
+    {
+        LiveSession.PropertyChanged -= OnLiveSessionPropertyChanged;
+    }
+
     [RelayCommand]
     private void Navigate(NavigationSection section)
     {
         SelectedSection = section;
+    }
+
+    private void OnLiveSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(LiveSessionViewModel.SessionState))
+        {
+            OnPropertyChanged(nameof(StatusBarText));
+        }
     }
 }

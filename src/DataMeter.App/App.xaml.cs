@@ -1,7 +1,12 @@
 using System.Windows;
 using DataMeter.App.Diagnostics;
+using DataMeter.App.Services;
 using DataMeter.App.ViewModels;
+using DataMeter.Capture.Etw;
+using DataMeter.Capture.Network;
+using DataMeter.Capture.Processes;
 using DataMeter.Core.Abstractions;
+using DataMeter.Core.Engine;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DataMeter.App;
@@ -36,6 +41,24 @@ public partial class App : Application
     {
         services.AddSingleton<IClock, SystemClock>();
         services.AddSingleton<CrashLogger>();
+
+        services.AddSingleton<IServiceResolver, ScmServiceResolver>();
+        services.AddSingleton<IProcessMetadataResolver, ProcessMetadataResolver>();
+        services.AddSingleton<IAdapterMonitor, WindowsAdapterMonitor>();
+
+        services.AddSingleton<EtwSessionManager>(_ => new EtwSessionManager());
+        services.AddSingleton<INetworkCaptureSource, EtwNetworkCapture>();
+        services.AddSingleton<IProcessMonitor, EtwProcessMonitor>();
+
+        services.AddSingleton<TrafficFilter>();
+        services.AddSingleton<SessionAggregator>();
+        services.AddSingleton<SessionController>();
+
+        services.AddSingleton<IUiDispatcher, WpfUiDispatcher>();
+        services.AddSingleton<ISystemSettingsLauncher, WindowsSystemSettingsLauncher>();
+        services.AddSingleton<IAppIconProvider, AppIconCache>();
+
+        services.AddSingleton<LiveSessionViewModel>();
         services.AddSingleton<MainWindowViewModel>();
         services.AddSingleton<MainWindow>();
     }
