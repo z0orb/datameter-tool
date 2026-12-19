@@ -57,12 +57,28 @@ public sealed class SessionController : IDisposable
             _aggregator.Reset();
             AttachHandlers();
 
-            if (!_captureSource.IsRunning)
+            try
             {
-                _captureSource.Start();
+                if (!_captureSource.IsRunning)
+                {
+                    _captureSource.Start();
+                }
+
+                _processMonitor?.Start();
+            }
+            catch
+            {
+                _aggregator.SetAcceptingTraffic(false);
+                _processMonitor?.Stop();
+                if (_captureSource.IsRunning)
+                {
+                    _captureSource.Stop();
+                }
+
+                DetachHandlers();
+                throw;
             }
 
-            _processMonitor?.Start();
             _aggregator.SetAcceptingTraffic(true);
             SetState(SessionState.Running);
 
