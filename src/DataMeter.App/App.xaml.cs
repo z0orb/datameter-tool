@@ -9,6 +9,7 @@ using DataMeter.Capture.Window;
 using DataMeter.Core.Abstractions;
 using DataMeter.Core.Attribution;
 using DataMeter.Core.Engine;
+using DataMeter.Storage;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DataMeter.App;
@@ -27,6 +28,12 @@ public partial class App : Application
 
         var crashLogger = _serviceProvider.GetRequiredService<CrashLogger>();
         crashLogger.Attach(this);
+
+        var repository = _serviceProvider.GetRequiredService<ISessionRepository>();
+        repository.Initialize();
+
+        var mainViewModel = _serviceProvider.GetRequiredService<MainWindowViewModel>();
+        mainViewModel.InitializeStartupRecovery();
 
         var mainWindow = _serviceProvider.GetRequiredService<MainWindow>();
         MainWindow = mainWindow;
@@ -57,15 +64,22 @@ public partial class App : Application
 
         services.AddSingleton<DnsCorrelationCache>();
         services.AddSingleton<TrafficFilter>();
+        services.AddSingleton<SpikeDetector>();
         services.AddSingleton<ActionClassifier>();
         services.AddSingleton<SessionAggregator>();
         services.AddSingleton<SessionController>();
 
+        services.AddSingleton<SqliteConnectionFactory>(_ => new SqliteConnectionFactory());
+        services.AddSingleton<SchemaMigrator>();
+        services.AddSingleton<ISessionRepository, SessionRepository>();
+
         services.AddSingleton<IUiDispatcher, WpfUiDispatcher>();
         services.AddSingleton<ISystemSettingsLauncher, WindowsSystemSettingsLauncher>();
         services.AddSingleton<IAppIconProvider, AppIconCache>();
+        services.AddSingleton<IReportExportService, WpfReportExportService>();
 
         services.AddSingleton<LiveSessionViewModel>();
+        services.AddSingleton<SessionReportViewModel>();
         services.AddSingleton<MainWindowViewModel>();
         services.AddSingleton<MainWindow>();
     }

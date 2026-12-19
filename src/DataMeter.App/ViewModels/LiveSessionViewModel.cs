@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DataMeter.App.Services;
 using DataMeter.Core.Abstractions;
+using DataMeter.Core.Attribution;
 using DataMeter.Core.Engine;
 using DataMeter.Core.Formatting;
 using DataMeter.Core.Models;
@@ -20,6 +21,8 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
     private readonly IUiDispatcher _uiDispatcher;
     private readonly ISystemSettingsLauncher _settingsLauncher;
     private readonly IAppIconProvider _iconProvider;
+    private readonly IClock _clock;
+    private readonly SessionStorageWriter _storageWriter;
     private readonly Dictionary<string, LiveAppRowViewModel> _allRowsByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<TimelinePoint> _timelineHistory = [];
 
@@ -32,7 +35,10 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         IAdapterMonitor adapterMonitor,
         IUiDispatcher uiDispatcher,
         ISystemSettingsLauncher settingsLauncher,
-        IAppIconProvider iconProvider)
+        IAppIconProvider iconProvider,
+        ISessionRepository? sessionRepository = null,
+        ActionClassifier? actionClassifier = null,
+        IClock? clock = null)
     {
         ArgumentNullException.ThrowIfNull(sessionController);
         ArgumentNullException.ThrowIfNull(trafficFilter);
@@ -47,6 +53,8 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         _uiDispatcher = uiDispatcher;
         _settingsLauncher = settingsLauncher;
         _iconProvider = iconProvider;
+        _clock = clock ?? new SystemClock();
+        _storageWriter = new SessionStorageWriter(sessionRepository, actionClassifier);
 
         SortModes =
         [
@@ -77,6 +85,7 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
 
     public event Action<TimelinePoint>? TimelinePointAdded;
     public event Action? TimelineResetRequested;
+    public event Action<SessionReport>? SessionReportReady;
 
     [ObservableProperty]
     private AdapterOptionViewModel? _selectedAdapter;
@@ -187,6 +196,7 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
 
         try
         {
+            _storageWriter.BeginSession(BuildSessionMetadata());
             _sessionController.Start();
         }
         catch (UnauthorizedAccessException ex)
@@ -219,6 +229,8 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
     private void StopSession()
     {
         _sessionController.Stop();
+        var report = _storageWriter.CompleteSession(_clock.UtcNow, BuildSessionMetadata());
+        SessionReportReady?.Invoke(report);
     }
 
     [RelayCommand]
@@ -256,6 +268,7 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         _adapterMonitor.AdaptersChanged -= OnAdaptersChanged;
         _sessionController.TickEmitted -= OnTickEmitted;
         _sessionController.StateChanged -= OnStateChanged;
+        _storageWriter.Dispose();
     }
 
     private void OnAdaptersChanged(IReadOnlyList<AdapterInfo> adapters)
@@ -290,6 +303,8 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
 
     private void OnTickEmitted(SecondTickSnapshot snapshot)
     {
+        _storageWriter.RecordTick(snapshot);
+
         _uiDispatcher.Invoke(() =>
         {
             if (_disposed)
@@ -538,5 +553,21 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         HasError = false;
         ErrorBannerTitle = string.Empty;
         ErrorBannerMessage = string.Empty;
+    }
+
+    private SessionMetadata BuildSessionMetadata()
+    {
+        var selected = SelectedAdapter ?? AdapterOptionViewModel.AllInternet;
+        var adapterKind = selected.Adapter?.Kind ?? AdapterKind.Other;
+        var adapterName = selected.DisplayLabel;
+        var wasMetered = MeteredStatus == MeteredStatus.Metered;
+
+        return new SessionMetadata(
+            _clock.UtcNow,
+            selected.Mode,
+            selected.AdapterId,
+            adapterName,
+            adapterKind,
+            wasMetered);
     }
 }

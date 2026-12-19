@@ -76,21 +76,57 @@
 
     <!-- Main Content -->
     <Grid Grid.Row="0" Grid.Column="1">
-      <views:LiveSessionView DataContext="{Binding LiveSession}"
-                             Visibility="{Binding DataContext.IsLiveSelected, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}" />
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+      </Grid.RowDefinitions>
 
-      <Grid Margin="28,24"
-            Visibility="{Binding IsLiveSelected, Converter={StaticResource InverseBoolToVis}}">
-        <StackPanel MaxWidth="640" VerticalAlignment="Top">
-          <TextBlock Text="{Binding SectionTitle}"
-                     FontSize="26"
-                     FontWeight="SemiBold" />
-          <TextBlock Text="{Binding SectionDescription}"
-                     FontSize="14"
-                     Opacity="0.75"
-                     TextWrapping="Wrap"
-                     Margin="0,10,0,0" />
-        </StackPanel>
+      <!-- Recovered Session Banner -->
+      <Border Grid.Row="0"
+              Margin="20,12,20,0"
+              Padding="12,8"
+              CornerRadius="6"
+              Background="#1E3A5F"
+              BorderBrush="#3B82F6"
+              BorderThickness="1"
+              Visibility="{Binding HasRecoveredBanner, Converter={StaticResource BoolToVis}}">
+        <DockPanel LastChildFill="True">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+            <Button Content="View Report"
+                    Padding="10,4"
+                    Margin="0,0,6,0"
+                    Command="{Binding OpenRecoveredReportCommand}" />
+            <Button Content="Dismiss"
+                    Padding="10,4"
+                    Command="{Binding DismissRecoveredBannerCommand}" />
+          </StackPanel>
+          <TextBlock Text="{Binding RecoveredBannerText}"
+                     VerticalAlignment="Center"
+                     Foreground="#DBEAFE"
+                     FontSize="12" />
+        </DockPanel>
+      </Border>
+
+      <Grid Grid.Row="1">
+        <views:LiveSessionView DataContext="{Binding LiveSession}"
+                               Visibility="{Binding DataContext.IsLiveSelected, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}" />
+
+        <views:SessionReportView DataContext="{Binding SessionReport}"
+                                 Visibility="{Binding DataContext.IsReportSelected, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}" />
+
+        <Grid Margin="28,24"
+              Visibility="{Binding IsPlaceholderSelected, Converter={StaticResource BoolToVis}}">
+          <StackPanel MaxWidth="640" VerticalAlignment="Top">
+            <TextBlock Text="{Binding SectionTitle}"
+                       FontSize="26"
+                       FontWeight="SemiBold" />
+            <TextBlock Text="{Binding SectionDescription}"
+                       FontSize="14"
+                       Opacity="0.75"
+                       TextWrapping="Wrap"
+                       Margin="0,10,0,0" />
+          </StackPanel>
+        </Grid>
       </Grid>
     </Grid>
 
