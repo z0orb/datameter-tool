@@ -7,6 +7,9 @@ public sealed class SessionController : IDisposable
 {
     private readonly INetworkCaptureSource _captureSource;
     private readonly IProcessMonitor? _processMonitor;
+    private readonly IDnsMonitor? _dnsMonitor;
+    private readonly IDnsCacheWarmStarter? _dnsCacheWarmStarter;
+    private readonly DnsCorrelationCache? _dnsCache;
     private readonly SessionAggregator _aggregator;
     private readonly bool _useInternalTimer;
     private readonly object _lifecycleLock = new();
@@ -20,7 +23,10 @@ public sealed class SessionController : IDisposable
         INetworkCaptureSource captureSource,
         SessionAggregator aggregator,
         IProcessMonitor? processMonitor = null,
-        bool useInternalTimer = true)
+        bool useInternalTimer = true,
+        IDnsMonitor? dnsMonitor = null,
+        IDnsCacheWarmStarter? dnsCacheWarmStarter = null,
+        DnsCorrelationCache? dnsCache = null)
     {
         ArgumentNullException.ThrowIfNull(captureSource);
         ArgumentNullException.ThrowIfNull(aggregator);
@@ -29,6 +35,9 @@ public sealed class SessionController : IDisposable
         _aggregator = aggregator;
         _processMonitor = processMonitor;
         _useInternalTimer = useInternalTimer;
+        _dnsMonitor = dnsMonitor;
+        _dnsCacheWarmStarter = dnsCacheWarmStarter;
+        _dnsCache = dnsCache;
     }
 
     public SessionState State { get; private set; } = SessionState.Idle;
@@ -55,6 +64,7 @@ public sealed class SessionController : IDisposable
             }
 
             _aggregator.Reset();
+            WarmStartDnsCache();
             AttachHandlers();
 
             try
@@ -65,10 +75,12 @@ public sealed class SessionController : IDisposable
                 }
 
                 _processMonitor?.Start();
+                _dnsMonitor?.Start();
             }
             catch
             {
                 _aggregator.SetAcceptingTraffic(false);
+                _dnsMonitor?.Stop();
                 _processMonitor?.Stop();
                 if (_captureSource.IsRunning)
                 {
@@ -144,6 +156,7 @@ public sealed class SessionController : IDisposable
             _timerCts = null;
             _timerTask = null;
 
+            _dnsMonitor?.Stop();
             _processMonitor?.Stop();
             _captureSource.Stop();
             DetachHandlers();
@@ -213,6 +226,11 @@ public sealed class SessionController : IDisposable
             _processMonitor.ProcessEventReceived += OnProcessEventReceived;
         }
 
+        if (_dnsMonitor is not null)
+        {
+            _dnsMonitor.DnsRecordReceived += OnDnsRecordReceived;
+        }
+
         _handlersAttached = true;
     }
 
@@ -229,7 +247,33 @@ public sealed class SessionController : IDisposable
             _processMonitor.ProcessEventReceived -= OnProcessEventReceived;
         }
 
+        if (_dnsMonitor is not null)
+        {
+            _dnsMonitor.DnsRecordReceived -= OnDnsRecordReceived;
+        }
+
         _handlersAttached = false;
+    }
+
+    private void WarmStartDnsCache()
+    {
+        if (_dnsCache is null || _dnsCacheWarmStarter is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var records = _dnsCacheWarmStarter.ReadLocalCache();
+            if (records.Count > 0)
+            {
+                _dnsCache.WarmStart(records);
+            }
+        }
+        catch
+        {
+            // Ignore warm-start failures; live ETW DNS events will still populate the cache.
+        }
     }
 
     private void OnTrafficReceived(TrafficEvent trafficEvent)
@@ -240,6 +284,11 @@ public sealed class SessionController : IDisposable
     private void OnProcessEventReceived(ProcessLifecycleEvent lifecycleEvent)
     {
         _aggregator.RecordProcessEvent(in lifecycleEvent);
+    }
+
+    private void OnDnsRecordReceived(DnsRecord dnsRecord)
+    {
+        _dnsCache?.Record(dnsRecord);
     }
 
     private void StartTimerLoop()

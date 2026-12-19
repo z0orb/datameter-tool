@@ -9,4 +9,7 @@ public sealed record SecondTickSnapshot(
     long CumulativeRxBytes,
     long CumulativeTxBytes,
     long DroppedEventCount,
-    IReadOnlyList<AppTrafficSummary> Apps);
+    IReadOnlyList<AppTrafficSummary> Apps,
+    string? ForegroundAppKey = null,
+    string? ForegroundWindowTitle = null,
+    IReadOnlyList<AppSecondSample>? AppSamples = null);

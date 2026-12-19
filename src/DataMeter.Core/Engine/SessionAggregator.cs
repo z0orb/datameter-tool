@@ -1,14 +1,21 @@
 using System.Collections.Concurrent;
 using DataMeter.Core.Abstractions;
+using DataMeter.Core.Attribution;
 using DataMeter.Core.Models;
 
 namespace DataMeter.Core.Engine;
 
 public sealed class SessionAggregator
 {
+    private const int MaxRemoteIpsPerPid = 256;
+    private const int MaxTopDomainsPerApp = 25;
+    private const int DnsPruneIntervalTicks = 60;
+
     private readonly TrafficFilter _trafficFilter;
     private readonly IProcessMetadataResolver _metadataResolver;
     private readonly IClock _clock;
+    private readonly DnsCorrelationCache? _dnsCache;
+    private readonly IWindowTitleMonitor? _windowTitleMonitor;
 
     // Hot-path lock-free per-PID counters (zero heap allocations after first PID sighting).
     private readonly ConcurrentDictionary<int, PidCounters> _pendingCounters = new();
@@ -18,6 +25,9 @@ public sealed class SessionAggregator
     private readonly object _flushLock = new();
     private readonly Dictionary<(int Pid, long StartTimeTicks), ProcessAccumulator> _accumulators = new();
     private readonly Dictionary<int, long> _activePidStartTimes = new();
+    private readonly Dictionary<string, (long PeakRx, long PeakTx)> _peakRatesByApp = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (long ForegroundBytes, long BackgroundBytes)> _focusBytesByApp = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Dictionary<string, DomainAccumulator>> _domainTotalsByApp = new(StringComparer.OrdinalIgnoreCase);
 
     private int _acceptingTraffic;
     private int _activeSeconds;
@@ -28,7 +38,9 @@ public sealed class SessionAggregator
     public SessionAggregator(
         TrafficFilter trafficFilter,
         IProcessMetadataResolver metadataResolver,
-        IClock clock)
+        IClock clock,
+        DnsCorrelationCache? dnsCache = null,
+        IWindowTitleMonitor? windowTitleMonitor = null)
     {
         ArgumentNullException.ThrowIfNull(trafficFilter);
         ArgumentNullException.ThrowIfNull(metadataResolver);
@@ -37,6 +49,8 @@ public sealed class SessionAggregator
         _trafficFilter = trafficFilter;
         _metadataResolver = metadataResolver;
         _clock = clock;
+        _dnsCache = dnsCache;
+        _windowTitleMonitor = windowTitleMonitor;
     }
 
     public bool IsAcceptingTraffic => Volatile.Read(ref _acceptingTraffic) == 1;
@@ -91,6 +105,30 @@ public sealed class SessionAggregator
                 Interlocked.Add(ref counters.UdpTxBytes, bytes);
             }
         }
+
+        // Bound per-PID remote IP map size; overflow routes to default (unresolved).
+        var ipKey = counters.RemoteIpCounters.ContainsKey(trafficEvent.RemoteAddress)
+            || counters.RemoteIpCount < MaxRemoteIpsPerPid
+            ? trafficEvent.RemoteAddress
+            : default;
+
+        var ipCounters = counters.RemoteIpCounters.GetOrAdd(
+            ipKey,
+            static (_, parent) =>
+            {
+                Interlocked.Increment(ref parent.RemoteIpCount);
+                return new IpByteCounters();
+            },
+            counters);
+
+        if (trafficEvent.Direction == TrafficDirection.Inbound)
+        {
+            Interlocked.Add(ref ipCounters.RxBytes, bytes);
+        }
+        else
+        {
+            Interlocked.Add(ref ipCounters.TxBytes, bytes);
+        }
     }
 
     public void RecordProcessEvent(in ProcessLifecycleEvent lifecycleEvent)
@@ -119,6 +157,8 @@ public sealed class SessionAggregator
             _accumulators.Clear();
             _activePidStartTimes.Clear();
             _peakRatesByApp.Clear();
+            _focusBytesByApp.Clear();
+            _domainTotalsByApp.Clear();
             _activeSeconds = 0;
             _cumulativeRxBytes = 0;
             _cumulativeTxBytes = 0;
@@ -136,7 +176,9 @@ public sealed class SessionAggregator
             long tickRx = 0;
             long tickTx = 0;
 
+            var (foregroundAppKey, foregroundWindowTitle) = SampleForegroundApp();
             var tickRatesByPid = new Dictionary<(int Pid, long StartTimeTicks), (long Rx, long Tx)>();
+            var tickSamplesByApp = new Dictionary<string, AppTickAccumulator>(StringComparer.OrdinalIgnoreCase);
 
             // Drain pending counters atomically for every PID seen so far.
             foreach (var (pid, counters) in _pendingCounters)
@@ -150,6 +192,7 @@ public sealed class SessionAggregator
                 var tx = tcpTx + udpTx;
                 if (rx == 0 && tx == 0)
                 {
+                    DrainRemoteIpCountersNoOp(counters);
                     continue;
                 }
 
@@ -195,6 +238,41 @@ public sealed class SessionAggregator
                 acc.Exited = lifecycle?.IsExited ?? false;
 
                 tickRatesByPid[key] = (rx, tx);
+
+                if (!tickSamplesByApp.TryGetValue(acc.AppKey, out var appTick))
+                {
+                    var isForeground = foregroundAppKey is not null
+                        && string.Equals(acc.AppKey, foregroundAppKey, StringComparison.OrdinalIgnoreCase);
+
+                    appTick = new AppTickAccumulator(
+                        acc.AppKey,
+                        acc.DisplayName,
+                        acc.IsService,
+                        isForeground,
+                        isForeground ? foregroundWindowTitle : null);
+                    tickSamplesByApp[acc.AppKey] = appTick;
+                }
+
+                appTick.TcpRxBytes += tcpRx;
+                appTick.TcpTxBytes += tcpTx;
+                appTick.UdpRxBytes += udpRx;
+                appTick.UdpTxBytes += udpTx;
+
+                DrainRemoteIpCounters(pid, acc.AppKey, counters, appTick.Domains);
+            }
+
+            foreach (var appTick in tickSamplesByApp.Values)
+            {
+                var appTickTotal = appTick.TcpRxBytes + appTick.TcpTxBytes + appTick.UdpRxBytes + appTick.UdpTxBytes;
+                var prevFocus = _focusBytesByApp.GetValueOrDefault(appTick.AppKey);
+                _focusBytesByApp[appTick.AppKey] = appTick.IsForeground
+                    ? (prevFocus.ForegroundBytes + appTickTotal, prevFocus.BackgroundBytes)
+                    : (prevFocus.ForegroundBytes, prevFocus.BackgroundBytes + appTickTotal);
+            }
+
+            if (secondOffset % DnsPruneIntervalTicks == 0)
+            {
+                _dnsCache?.PruneExpired();
             }
 
             // Propagate exit notifications even if the exited process had no traffic in this tick.
@@ -221,6 +299,7 @@ public sealed class SessionAggregator
             _cumulativeTxBytes += tickTx;
 
             var apps = BuildAppSummaries(tickRatesByPid);
+            var appSamples = BuildAppSecondSamples(secondOffset, tickSamplesByApp);
 
             return new SecondTickSnapshot(
                 secondOffset,
@@ -231,7 +310,10 @@ public sealed class SessionAggregator
                 _cumulativeRxBytes,
                 _cumulativeTxBytes,
                 droppedEventCount,
-                apps);
+                apps,
+                foregroundAppKey,
+                foregroundWindowTitle,
+                appSamples);
         }
     }
 
@@ -289,6 +371,11 @@ public sealed class SessionAggregator
 
             group.Processes.Sort(static (a, b) => (b.RxBytes + b.TxBytes).CompareTo(a.RxBytes + a.TxBytes));
 
+            var focusBytes = _focusBytesByApp.GetValueOrDefault(group.AppKey);
+            var topDomains = BuildDomainSummaries(
+                _domainTotalsByApp.GetValueOrDefault(group.AppKey),
+                MaxTopDomainsPerApp);
+
             summaries.Add(new AppTrafficSummary(
                 group.AppKey,
                 group.DisplayName,
@@ -308,7 +395,10 @@ public sealed class SessionAggregator
                 group.FirstSeenSecond,
                 group.LastSeenSecond,
                 group.AllExited,
-                group.Processes));
+                group.Processes,
+                focusBytes.ForegroundBytes,
+                focusBytes.BackgroundBytes,
+                topDomains));
         }
 
         summaries.Sort(static (a, b) =>
@@ -320,7 +410,170 @@ public sealed class SessionAggregator
         return summaries;
     }
 
-    private readonly Dictionary<string, (long PeakRx, long PeakTx)> _peakRatesByApp = new(StringComparer.OrdinalIgnoreCase);
+    private (string? AppKey, string? WindowTitle) SampleForegroundApp()
+    {
+        if (_windowTitleMonitor is null)
+        {
+            return (null, null);
+        }
+
+        WindowSample? sample;
+        try
+        {
+            sample = _windowTitleMonitor.GetForegroundWindow();
+        }
+        catch
+        {
+            return (null, null);
+        }
+
+        if (sample is null || sample.ProcessId <= 0)
+        {
+            return (null, null);
+        }
+
+        _processLifecycle.TryGetValue(sample.ProcessId, out var lifecycle);
+        var startTimeTicks = lifecycle?.StartTimeTicks ?? 0;
+        var metadata = _metadataResolver.Resolve(sample.ProcessId, startTimeTicks, lifecycle?.ImageName);
+        var (appKey, _, _, _) = ProcessGrouper.ResolveGroup(metadata);
+        var title = string.IsNullOrEmpty(sample.SanitizedTitle) ? null : sample.SanitizedTitle;
+        return (appKey, title);
+    }
+
+    private void DrainRemoteIpCounters(
+        int pid,
+        string appKey,
+        PidCounters counters,
+        Dictionary<string, DomainAccumulator> tickDomains)
+    {
+        if (!_domainTotalsByApp.TryGetValue(appKey, out var cumulativeDomains))
+        {
+            cumulativeDomains = new Dictionary<string, DomainAccumulator>(StringComparer.Ordinal);
+            _domainTotalsByApp[appKey] = cumulativeDomains;
+        }
+
+        foreach (var (remoteIp, ipCounters) in counters.RemoteIpCounters)
+        {
+            var rx = Interlocked.Exchange(ref ipCounters.RxBytes, 0);
+            var tx = Interlocked.Exchange(ref ipCounters.TxBytes, 0);
+            if (rx == 0 && tx == 0)
+            {
+                continue;
+            }
+
+            string domainKey;
+            if (!remoteIp.IsUnspecified
+                && _dnsCache is not null
+                && _dnsCache.TryResolve(pid, remoteIp, out var resolved))
+            {
+                domainKey = resolved;
+            }
+            else
+            {
+                domainKey = DomainNormalizer.UnresolvedDomainKey;
+            }
+
+            AddDomainBytes(tickDomains, domainKey, rx, tx);
+            AddDomainBytes(cumulativeDomains, domainKey, rx, tx);
+        }
+    }
+
+    private static void DrainRemoteIpCountersNoOp(PidCounters counters)
+    {
+        foreach (var (_, ipCounters) in counters.RemoteIpCounters)
+        {
+            Interlocked.Exchange(ref ipCounters.RxBytes, 0);
+            Interlocked.Exchange(ref ipCounters.TxBytes, 0);
+        }
+    }
+
+    private static void AddDomainBytes(Dictionary<string, DomainAccumulator> map, string domainKey, long rx, long tx)
+    {
+        if (!map.TryGetValue(domainKey, out var acc))
+        {
+            acc = new DomainAccumulator();
+            map[domainKey] = acc;
+        }
+
+        acc.RxBytes += rx;
+        acc.TxBytes += tx;
+        acc.HitCount++;
+    }
+
+    private static List<DomainTrafficSummary> BuildDomainSummaries(
+        Dictionary<string, DomainAccumulator>? domainMap,
+        int maxCount)
+    {
+        if (domainMap is null || domainMap.Count == 0)
+        {
+            return [];
+        }
+
+        var list = new List<DomainTrafficSummary>(domainMap.Count);
+        foreach (var (domainKey, acc) in domainMap)
+        {
+            list.Add(new DomainTrafficSummary(
+                domainKey,
+                DomainNormalizer.FormatDisplayLabel(domainKey),
+                acc.RxBytes,
+                acc.TxBytes,
+                acc.HitCount));
+        }
+
+        list.Sort(static (a, b) =>
+        {
+            var cmp = b.TotalBytes.CompareTo(a.TotalBytes);
+            return cmp != 0 ? cmp : string.Compare(a.Domain, b.Domain, StringComparison.Ordinal);
+        });
+
+        if (list.Count > maxCount)
+        {
+            list.RemoveRange(maxCount, list.Count - maxCount);
+        }
+
+        return list;
+    }
+
+    private static List<AppSecondSample> BuildAppSecondSamples(
+        int secondOffset,
+        Dictionary<string, AppTickAccumulator> tickSamplesByApp)
+    {
+        if (tickSamplesByApp.Count == 0)
+        {
+            return [];
+        }
+
+        var samples = new List<AppSecondSample>(tickSamplesByApp.Count);
+        foreach (var appTick in tickSamplesByApp.Values)
+        {
+            samples.Add(new AppSecondSample(
+                secondOffset,
+                appTick.AppKey,
+                appTick.DisplayName,
+                appTick.IsService,
+                appTick.TcpRxBytes,
+                appTick.TcpTxBytes,
+                appTick.UdpRxBytes,
+                appTick.UdpTxBytes,
+                appTick.IsForeground,
+                appTick.ForegroundWindowTitle,
+                BuildDomainSummaries(appTick.Domains, MaxTopDomainsPerApp)));
+        }
+
+        samples.Sort(static (a, b) =>
+        {
+            var cmp = b.TotalBytes.CompareTo(a.TotalBytes);
+            return cmp != 0 ? cmp : string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
+        });
+
+        return samples;
+    }
+
+    private sealed class IpByteCounters
+    {
+        public long RxBytes;
+        public long TxBytes;
+    }
 
     private sealed class PidCounters
     {
@@ -328,6 +581,34 @@ public sealed class SessionAggregator
         public long TcpTxBytes;
         public long UdpRxBytes;
         public long UdpTxBytes;
+        public int RemoteIpCount;
+        public ConcurrentDictionary<IpAddressKey, IpByteCounters> RemoteIpCounters { get; } = new();
+    }
+
+    private sealed class DomainAccumulator
+    {
+        public long RxBytes { get; set; }
+        public long TxBytes { get; set; }
+        public int HitCount { get; set; }
+    }
+
+    private sealed class AppTickAccumulator(
+        string appKey,
+        string displayName,
+        bool isService,
+        bool isForeground,
+        string? foregroundWindowTitle)
+    {
+        public string AppKey { get; } = appKey;
+        public string DisplayName { get; } = displayName;
+        public bool IsService { get; } = isService;
+        public bool IsForeground { get; } = isForeground;
+        public string? ForegroundWindowTitle { get; } = foregroundWindowTitle;
+        public long TcpRxBytes { get; set; }
+        public long TcpTxBytes { get; set; }
+        public long UdpRxBytes { get; set; }
+        public long UdpTxBytes { get; set; }
+        public Dictionary<string, DomainAccumulator> Domains { get; } = new(StringComparer.Ordinal);
     }
 
     private sealed record ProcessLifecycleInfo(long StartTimeTicks, string? ImageName, bool IsExited);

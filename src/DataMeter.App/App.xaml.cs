@@ -5,7 +5,9 @@ using DataMeter.App.ViewModels;
 using DataMeter.Capture.Etw;
 using DataMeter.Capture.Network;
 using DataMeter.Capture.Processes;
+using DataMeter.Capture.Window;
 using DataMeter.Core.Abstractions;
+using DataMeter.Core.Attribution;
 using DataMeter.Core.Engine;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -49,8 +51,13 @@ public partial class App : Application
         services.AddSingleton<EtwSessionManager>(_ => new EtwSessionManager());
         services.AddSingleton<INetworkCaptureSource, EtwNetworkCapture>();
         services.AddSingleton<IProcessMonitor, EtwProcessMonitor>();
+        services.AddSingleton<IDnsMonitor, EtwDnsMonitor>();
+        services.AddSingleton<IDnsCacheWarmStarter, DnsCacheWarmStarter>();
+        services.AddSingleton<IWindowTitleMonitor, Win32ForegroundMonitor>();
 
+        services.AddSingleton<DnsCorrelationCache>();
         services.AddSingleton<TrafficFilter>();
+        services.AddSingleton<ActionClassifier>();
         services.AddSingleton<SessionAggregator>();
         services.AddSingleton<SessionController>();
 
