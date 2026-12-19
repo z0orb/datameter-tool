@@ -94,6 +94,11 @@ public sealed class EtwSessionManager : IDisposable
                     TraceEventLevel.Informational,
                     EtwProviderGuids.KernelProcessKeyword);
 
+                session.EnableProvider(
+                    EtwProviderGuids.DnsClient,
+                    TraceEventLevel.Informational,
+                    ulong.MaxValue);
+
                 var source = new ETWTraceEventSource(_sessionName, TraceEventSourceType.Session);
                 source.Dynamic.All += OnDynamicEvent;
 
