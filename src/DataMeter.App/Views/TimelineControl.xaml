@@ -1,0 +1,6 @@
+<UserControl x:Class="DataMeter.App.Views.TimelineControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:scott="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF">
+  <scott:WpfPlot x:Name="PlotControl" />
+</UserControl>
