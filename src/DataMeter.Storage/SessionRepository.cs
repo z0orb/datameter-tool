@@ -360,6 +360,51 @@ public sealed class SessionRepository : ISessionRepository
         command.ExecuteNonQuery();
     }
 
+    public long GetDatabaseSizeBytes()
+    {
+        var basePath = _connectionFactory.DatabasePath;
+        long total = 0;
+        total += GetFileLengthOrZero(basePath);
+        total += GetFileLengthOrZero(basePath + "-wal");
+        total += GetFileLengthOrZero(basePath + "-shm");
+        return total;
+    }
+
+    public void DeleteAllSessions()
+    {
+        using var connection = _connectionFactory.CreateOpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            DELETE FROM sessions;
+            PRAGMA wal_checkpoint(TRUNCATE);
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    public void Vacuum()
+    {
+        using var connection = _connectionFactory.CreateOpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            PRAGMA wal_checkpoint(TRUNCATE);
+            VACUUM;
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    private static long GetFileLengthOrZero(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? info.Length : 0;
+        }
+        catch (IOException)
+        {
+            return 0;
+        }
+    }
+
     private static void FlushTicksInTransaction(
         SqliteConnection connection,
         SqliteTransaction tx,
