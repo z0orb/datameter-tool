@@ -18,4 +18,7 @@ public interface ISessionRepository
     SessionReport? GetSessionReport(long sessionId);
     IReadOnlyList<SessionRecord> ListSessions();
     void DeleteSession(long sessionId);
+    long GetDatabaseSizeBytes();
+    void DeleteAllSessions();
+    void Vacuum();
 }
