@@ -14,6 +14,7 @@ public interface ISessionRepository
         IReadOnlyList<SecondTickSnapshot> remainingTicks,
         AttributionReport attribution);
     void UpdateSessionNote(long sessionId, string note);
+    void RecordAlerts(long sessionId, IReadOnlyList<SessionAlertRecord> alerts);
     SessionReport? GetSessionReport(long sessionId);
     IReadOnlyList<SessionRecord> ListSessions();
     void DeleteSession(long sessionId);

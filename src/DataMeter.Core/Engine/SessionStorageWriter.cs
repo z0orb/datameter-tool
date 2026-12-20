@@ -16,6 +16,7 @@ public sealed class SessionStorageWriter : IDisposable
 
     private readonly List<SecondTickSnapshot> _allTicks = [];
     private readonly List<SecondTickSnapshot> _pendingBatch = [];
+    private readonly List<SessionAlertRecord> _recordedAlerts = [];
 
     private long? _activeSessionId;
     private SessionMetadata? _activeMetadata;
@@ -57,6 +58,7 @@ public sealed class SessionStorageWriter : IDisposable
         {
             _allTicks.Clear();
             _pendingBatch.Clear();
+            _recordedAlerts.Clear();
             _activeMetadata = metadata;
             _activeSessionId = sessionId;
         }
@@ -100,11 +102,43 @@ public sealed class SessionStorageWriter : IDisposable
         }
     }
 
+    public void RecordAlert(AlertEvent alert)
+    {
+        ArgumentNullException.ThrowIfNull(alert);
+
+        var record = alert.ToSessionAlertRecord();
+        lock (_syncLock)
+        {
+            _recordedAlerts.Add(record);
+            if (_repository is not null && _activeSessionId.HasValue)
+            {
+                var targetSessionId = _activeSessionId.Value;
+                var prevTask = _flushChain;
+                _flushChain = prevTask.ContinueWith(
+                    _ =>
+                    {
+                        try
+                        {
+                            _repository.RecordAlerts(targetSessionId, [record]);
+                        }
+                        catch
+                        {
+                            // Swallow transient background alert persistence errors.
+                        }
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.None,
+                    TaskScheduler.Default);
+            }
+        }
+    }
+
     public SessionReport CompleteSession(DateTimeOffset endedAtUtc, SessionMetadata? fallbackMetadata = null)
     {
         Task flushToWait;
         List<SecondTickSnapshot> allTicksCopy;
         List<SecondTickSnapshot> remainingBatch;
+        List<SessionAlertRecord> alertsCopy;
         long? sessionId;
         SessionMetadata metadata;
 
@@ -113,6 +147,7 @@ public sealed class SessionStorageWriter : IDisposable
             flushToWait = _flushChain;
             allTicksCopy = [.. _allTicks];
             remainingBatch = [.. _pendingBatch];
+            alertsCopy = [.. _recordedAlerts];
             sessionId = _activeSessionId;
             metadata = _activeMetadata ?? fallbackMetadata ?? new SessionMetadata(
                 endedAtUtc,
@@ -124,6 +159,7 @@ public sealed class SessionStorageWriter : IDisposable
 
             _allTicks.Clear();
             _pendingBatch.Clear();
+            _recordedAlerts.Clear();
             _activeSessionId = null;
             _activeMetadata = null;
         }
@@ -150,7 +186,7 @@ public sealed class SessionStorageWriter : IDisposable
             }
         }
 
-        return BuildInMemoryReport(metadata, endedAtUtc, allTicksCopy, attribution);
+        return BuildInMemoryReport(metadata, endedAtUtc, allTicksCopy, attribution, alertsCopy);
     }
 
     public void Dispose()
@@ -181,7 +217,8 @@ public sealed class SessionStorageWriter : IDisposable
         SessionMetadata metadata,
         DateTimeOffset endedAtUtc,
         List<SecondTickSnapshot> ticks,
-        AttributionReport attribution)
+        AttributionReport attribution,
+        IReadOnlyList<SessionAlertRecord> alerts)
     {
         var lastTick = ticks.Count > 0 ? ticks[^1] : null;
         var activeSeconds = lastTick?.SecondOffset ?? 0;
@@ -245,6 +282,6 @@ public sealed class SessionStorageWriter : IDisposable
             samples,
             attribution.TopActions,
             attribution.Spikes,
-            []);
+            alerts);
     }
 }

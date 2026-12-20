@@ -227,6 +227,64 @@ public sealed class SessionRepository : ISessionRepository
         command.ExecuteNonQuery();
     }
 
+    public void RecordAlerts(long sessionId, IReadOnlyList<SessionAlertRecord> alerts)
+    {
+        ArgumentNullException.ThrowIfNull(alerts);
+        if (alerts.Count == 0)
+        {
+            return;
+        }
+
+        using var connection = _connectionFactory.CreateOpenConnection();
+        using var tx = connection.BeginTransaction();
+
+        using (var command = connection.CreateCommand())
+        {
+            command.Transaction = tx;
+            command.CommandText = """
+                INSERT INTO session_alerts (
+                    session_id,
+                    second_offset,
+                    rule_type,
+                    app_key,
+                    message,
+                    trigger_bytes,
+                    created_at_utc
+                ) VALUES (
+                    $session_id,
+                    $second_offset,
+                    $rule_type,
+                    $app_key,
+                    $message,
+                    $trigger_bytes,
+                    $created_at_utc
+                );
+                """;
+
+            var pSessionId = command.Parameters.Add("$session_id", SqliteType.Integer);
+            var pSecondOffset = command.Parameters.Add("$second_offset", SqliteType.Integer);
+            var pRuleType = command.Parameters.Add("$rule_type", SqliteType.Text);
+            var pAppKey = command.Parameters.Add("$app_key", SqliteType.Text);
+            var pMessage = command.Parameters.Add("$message", SqliteType.Text);
+            var pTriggerBytes = command.Parameters.Add("$trigger_bytes", SqliteType.Integer);
+            var pCreatedAt = command.Parameters.Add("$created_at_utc", SqliteType.Text);
+
+            foreach (var alert in alerts)
+            {
+                pSessionId.Value = sessionId;
+                pSecondOffset.Value = alert.SecondOffset;
+                pRuleType.Value = alert.RuleType;
+                pAppKey.Value = (object?)alert.AppKey ?? DBNull.Value;
+                pMessage.Value = alert.Message;
+                pTriggerBytes.Value = alert.TriggerBytes;
+                pCreatedAt.Value = FormatTimestamp(alert.CreatedAtUtc);
+                command.ExecuteNonQuery();
+            }
+        }
+
+        tx.Commit();
+    }
+
     public SessionReport? GetSessionReport(long sessionId)
     {
         using var connection = _connectionFactory.CreateOpenConnection();
