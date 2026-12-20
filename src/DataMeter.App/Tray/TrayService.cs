@@ -59,7 +59,7 @@ public sealed class TrayService : ITrayService
             _taskbarIcon = new TaskbarIcon
             {
                 ToolTipText = TrayStatusFormatter.FormatTooltip(TrayState.Idle, 0, 0, 0),
-                IconSource = TrayIconFactory.GetIcon(TrayState.Idle),
+                Icon = TrayIconFactory.GetIcon(TrayState.Idle),
                 ContextMenu = contextMenu,
                 LeftClickCommand = openCommand,
                 DoubleClickCommand = openCommand,
@@ -100,7 +100,7 @@ public sealed class TrayService : ITrayService
                 return;
             }
 
-            _taskbarIcon.IconSource = TrayIconFactory.GetIcon(trayState);
+            _taskbarIcon.Icon = TrayIconFactory.GetIcon(trayState);
             _taskbarIcon.ToolTipText = tooltip;
             ApplyMenuState(sessionState);
         });

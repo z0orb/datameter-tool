@@ -134,6 +134,21 @@ public sealed class TrayAndAlertTests
         Assert.Equal(1, exitedCount);
     }
 
+    [Theory]
+    [InlineData(TrayState.Idle)]
+    [InlineData(TrayState.Logging)]
+    [InlineData(TrayState.Paused)]
+    [InlineData(TrayState.Alert)]
+    public void TrayIconFactory_GetIcon_ReturnsCached32x32IconForEachState(TrayState state)
+    {
+        var icon = TrayIconFactory.GetIcon(state);
+        var cached = TrayIconFactory.GetIcon(state);
+
+        Assert.Equal(32, icon.Width);
+        Assert.Equal(32, icon.Height);
+        Assert.Same(icon, cached);
+    }
+
     private sealed class ToastNotifierSpy : IToastNotifier
     {
         public List<(string Title, string Message, bool IsWarning)> Toasts { get; } = [];
