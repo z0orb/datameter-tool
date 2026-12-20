@@ -176,7 +176,7 @@ public sealed class InspectorContributorRowViewModel(WindowAppContributor contri
 
 public sealed partial class SessionReportViewModel : ObservableObject
 {
-    private const ByteUnitMode UnitMode = ByteUnitMode.Decimal;
+    public ByteUnitMode UnitMode { get; set; } = ByteUnitMode.Decimal;
 
     private readonly ISessionRepository _repository;
     private readonly IReportExportService _exportService;
@@ -307,6 +307,14 @@ public sealed partial class SessionReportViewModel : ObservableObject
         foreach (var action in _currentReport.TopActions.Where(a => string.Equals(a.AppKey, value.AppKey, StringComparison.OrdinalIgnoreCase)))
         {
             SelectedAppActions.Add(new ReportActionCardViewModel(rank++, action, totalBytes, UnitMode));
+        }
+    }
+
+    public void RefreshUnitFormatting()
+    {
+        if (_currentReport is not null)
+        {
+            LoadReport(_currentReport);
         }
     }
 

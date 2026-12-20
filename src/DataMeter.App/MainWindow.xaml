@@ -114,6 +114,15 @@
         <views:SessionReportView DataContext="{Binding SessionReport}"
                                  Visibility="{Binding DataContext.IsReportSelected, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}" />
 
+        <views:HistoryView DataContext="{Binding History}"
+                           Visibility="{Binding DataContext.IsHistorySelected, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}" />
+
+        <views:CompareView DataContext="{Binding Compare}"
+                           Visibility="{Binding DataContext.IsCompareSelected, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}" />
+
+        <views:SettingsView DataContext="{Binding Settings}"
+                            Visibility="{Binding DataContext.IsSettingsSelected, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}" />
+
         <Grid Margin="28,24"
               Visibility="{Binding IsPlaceholderSelected, Converter={StaticResource BoolToVis}}">
           <StackPanel MaxWidth="640" VerticalAlignment="Top">

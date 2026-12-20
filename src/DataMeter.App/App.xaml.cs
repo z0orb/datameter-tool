@@ -34,6 +34,10 @@ public partial class App : Application
         var repository = _serviceProvider.GetRequiredService<ISessionRepository>();
         repository.Initialize();
 
+        var settingsStore = _serviceProvider.GetRequiredService<ISettingsStore>();
+        var initialSettings = settingsStore.Load();
+        ApplySettings(initialSettings);
+
         var mainViewModel = _serviceProvider.GetRequiredService<MainWindowViewModel>();
         mainViewModel.InitializeStartupRecovery();
 
@@ -86,7 +90,45 @@ public partial class App : Application
         base.OnExit(e);
     }
 
-    private static void ConfigureServices(IServiceCollection services)
+    private void ApplySettings(Core.Models.AppSettings settings)
+    {
+        if (_serviceProvider is null)
+        {
+            return;
+        }
+
+        var sanitized = settings.Sanitize();
+
+        _serviceProvider.GetRequiredService<WatchdogEvaluator>().UpdateOptions(sanitized.EffectiveWatchdog);
+
+        var alertNotifier = _serviceProvider.GetRequiredService<AlertNotifier>();
+        alertNotifier.ToastsEnabled = sanitized.EnableToastNotifications;
+        alertNotifier.AudioChimeEnabled = sanitized.EnableAudioChime;
+
+        var windowMonitor = _serviceProvider.GetRequiredService<IWindowTitleMonitor>();
+        windowMonitor.PrivacyMode = sanitized.WindowTitlePrivacy;
+
+        var trayService = _serviceProvider.GetRequiredService<TrayService>();
+        trayService.MinimizeToTray = sanitized.MinimizeToTray;
+        trayService.UnitMode = sanitized.UnitMode;
+        trayService.SyncCloseToTrayState(sanitized.CloseToTray);
+        trayService.SyncAudioChimeState(sanitized.EnableAudioChime);
+
+        var liveVm = _serviceProvider.GetRequiredService<LiveSessionViewModel>();
+        liveVm.ApplySettings(sanitized);
+
+        var reportVm = _serviceProvider.GetRequiredService<SessionReportViewModel>();
+        reportVm.UnitMode = sanitized.UnitMode;
+        reportVm.RefreshUnitFormatting();
+
+        var historyVm = _serviceProvider.GetRequiredService<HistoryViewModel>();
+        historyVm.UnitMode = sanitized.UnitMode;
+
+        var compareVm = _serviceProvider.GetRequiredService<CompareViewModel>();
+        compareVm.UnitMode = sanitized.UnitMode;
+    }
+
+    private void ConfigureServices(IServiceCollection services)
     {
         services.AddSingleton<IClock, SystemClock>();
         services.AddSingleton<CrashLogger>();
@@ -113,11 +155,13 @@ public partial class App : Application
         services.AddSingleton<SqliteConnectionFactory>(_ => new SqliteConnectionFactory());
         services.AddSingleton<SchemaMigrator>();
         services.AddSingleton<ISessionRepository, SessionRepository>();
+        services.AddSingleton<ISettingsStore>(_ => new JsonSettingsStore());
 
         services.AddSingleton<IUiDispatcher, WpfUiDispatcher>();
         services.AddSingleton<ISystemSettingsLauncher, WindowsSystemSettingsLauncher>();
         services.AddSingleton<IAppIconProvider, AppIconCache>();
         services.AddSingleton<IReportExportService, WpfReportExportService>();
+        services.AddSingleton<IConfirmationDialogService, WpfConfirmationDialogService>();
 
         services.AddSingleton<TrayService>();
         services.AddSingleton<ITrayService>(sp => sp.GetRequiredService<TrayService>());
@@ -128,6 +172,14 @@ public partial class App : Application
 
         services.AddSingleton<LiveSessionViewModel>();
         services.AddSingleton<SessionReportViewModel>();
+        services.AddSingleton<HistoryViewModel>();
+        services.AddSingleton<CompareViewModel>();
+        services.AddSingleton<SettingsViewModel>(sp => new SettingsViewModel(
+            sp.GetRequiredService<ISettingsStore>(),
+            sp.GetRequiredService<ISessionRepository>(),
+            sp.GetRequiredService<IAdapterMonitor>(),
+            sp.GetRequiredService<IConfirmationDialogService>(),
+            ApplySettings));
         services.AddSingleton<MainWindowViewModel>();
         services.AddSingleton<MainWindow>();
     }

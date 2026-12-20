@@ -35,6 +35,7 @@ public sealed class TrayService : ITrayService
 
     public bool MinimizeToTray { get; set; } = true;
     public bool CloseToTray { get; set; } = true;
+    public ByteUnitMode UnitMode { get; set; } = ByteUnitMode.Decimal;
 
     public event Action? StartRequested;
     public event Action? PauseRequested;
@@ -85,6 +86,18 @@ public sealed class TrayService : ITrayService
         });
     }
 
+    public void SyncCloseToTrayState(bool enabled)
+    {
+        CloseToTray = enabled;
+        _uiDispatcher.Invoke(() =>
+        {
+            if (_closeToTrayItem is not null)
+            {
+                _closeToTrayItem.IsChecked = enabled;
+            }
+        });
+    }
+
     public void UpdateState(SessionState sessionState, bool hasUnreadAlert, long tickRxBytes, long tickTxBytes, long totalBytes)
     {
         _lastSessionState = sessionState;
@@ -94,7 +107,7 @@ public sealed class TrayService : ITrayService
         _lastTotalBytes = totalBytes;
 
         var trayState = TrayStatusFormatter.ResolveState(sessionState, hasUnreadAlert);
-        var tooltip = TrayStatusFormatter.FormatTooltip(trayState, tickRxBytes, tickTxBytes, totalBytes);
+        var tooltip = TrayStatusFormatter.FormatTooltip(trayState, tickRxBytes, tickTxBytes, totalBytes, UnitMode);
 
         _uiDispatcher.Invoke(() =>
         {

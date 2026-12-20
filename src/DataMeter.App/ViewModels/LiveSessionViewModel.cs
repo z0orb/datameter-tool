@@ -40,6 +40,8 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
     private int _suppressedUiTickCount;
     private bool _updatingAdapters;
     private bool _disposed;
+    private ByteUnitMode _unitMode = ByteUnitMode.Decimal;
+    private bool _excludePrivateLan = true;
 
     public LiveSessionViewModel(
         SessionController sessionController,
@@ -514,9 +516,71 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         TimelinePointAdded?.Invoke(point);
     }
 
+    public ByteUnitMode UnitMode
+    {
+        get => _unitMode;
+        set
+        {
+            if (_unitMode == value)
+            {
+                return;
+            }
+
+            _unitMode = value;
+            if (_latestSnapshot is not null)
+            {
+                ApplySnapshotData(_latestSnapshot);
+            }
+        }
+    }
+
+    public bool ExcludePrivateLan
+    {
+        get => _excludePrivateLan;
+        set
+        {
+            if (_excludePrivateLan == value)
+            {
+                return;
+            }
+
+            _excludePrivateLan = value;
+            ApplyFilterOptions();
+        }
+    }
+
+    public void ApplySettings(AppSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var sanitized = settings.Sanitize();
+
+        _unitMode = sanitized.UnitMode;
+        _excludePrivateLan = sanitized.ExcludePrivateLan;
+        AudioChimeEnabled = sanitized.EnableAudioChime;
+
+        if (SessionState is SessionState.Idle or SessionState.Stopped)
+        {
+            AdapterOptionViewModel? target = null;
+            if (sanitized.DefaultAdapterMode == AdapterSelectionMode.SpecificAdapter && !string.IsNullOrEmpty(sanitized.DefaultAdapterId))
+            {
+                target = AdapterOptions.FirstOrDefault(
+                    opt => opt.Mode == AdapterSelectionMode.SpecificAdapter
+                        && string.Equals(opt.AdapterId, sanitized.DefaultAdapterId, StringComparison.OrdinalIgnoreCase));
+            }
+
+            SelectedAdapter = target ?? AdapterOptionViewModel.AllInternet;
+        }
+
+        ApplyFilterOptions();
+        if (_latestSnapshot is not null)
+        {
+            ApplySnapshotData(_latestSnapshot);
+        }
+    }
+
     private void ApplySnapshotData(SecondTickSnapshot snapshot)
     {
-        const ByteUnitMode unitMode = ByteUnitMode.Decimal;
+        var unitMode = _unitMode;
 
         ElapsedText = DurationFormatter.FormatElapsed(snapshot.SecondOffset);
         LiveDownRateText = ByteFormatter.FormatRate(snapshot.TickRxBytes, unitMode);
@@ -742,7 +806,7 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         _trafficFilter.UpdateOptions(new TrafficFilterOptions(
             selected.Mode,
             selected.AdapterId,
-            ExcludePrivateLan: true));
+            _excludePrivateLan));
     }
 
     private void ResetLiveDisplay()

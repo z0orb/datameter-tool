@@ -16,11 +16,17 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         LiveSessionViewModel liveSession,
         SessionReportViewModel? sessionReport = null,
         ISessionRepository? sessionRepository = null,
-        IClock? clock = null)
+        IClock? clock = null,
+        HistoryViewModel? history = null,
+        CompareViewModel? compare = null,
+        SettingsViewModel? settings = null)
     {
         ArgumentNullException.ThrowIfNull(liveSession);
         LiveSession = liveSession;
         SessionReport = sessionReport;
+        History = history;
+        Compare = compare;
+        Settings = settings;
         _sessionRepository = sessionRepository;
         _clock = clock;
 
@@ -31,10 +37,20 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             SessionReport.BackToLiveRequested += OnBackToLiveRequested;
         }
+
+        if (History is not null)
+        {
+            History.OpenReportRequested += OnHistoryOpenReportRequested;
+            History.CompareSessionRequested += OnHistoryCompareRequested;
+            History.HistoryChanged += OnHistoryChanged;
+        }
     }
 
     public LiveSessionViewModel LiveSession { get; }
     public SessionReportViewModel? SessionReport { get; }
+    public HistoryViewModel? History { get; }
+    public CompareViewModel? Compare { get; }
+    public SettingsViewModel? Settings { get; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SectionTitle))]
@@ -95,7 +111,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public bool IsHistorySelected => SelectedSection == NavigationSection.History;
     public bool IsCompareSelected => SelectedSection == NavigationSection.Compare;
     public bool IsSettingsSelected => SelectedSection == NavigationSection.Settings;
-    public bool IsPlaceholderSelected => !IsLiveSelected && !IsReportSelected;
+    public bool IsPlaceholderSelected =>
+        (IsHistorySelected && History is null)
+        || (IsCompareSelected && Compare is null)
+        || (IsSettingsSelected && Settings is null);
 
     public void InitializeStartupRecovery()
     {
@@ -144,12 +163,31 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             SessionReport.BackToLiveRequested -= OnBackToLiveRequested;
         }
+
+        if (History is not null)
+        {
+            History.OpenReportRequested -= OnHistoryOpenReportRequested;
+            History.CompareSessionRequested -= OnHistoryCompareRequested;
+            History.HistoryChanged -= OnHistoryChanged;
+        }
     }
 
     [RelayCommand]
     private void Navigate(NavigationSection section)
     {
         SelectedSection = section;
+        switch (section)
+        {
+            case NavigationSection.History:
+                History?.Refresh();
+                break;
+            case NavigationSection.Compare:
+                Compare?.Refresh();
+                break;
+            case NavigationSection.Settings:
+                Settings?.RefreshStorageInfo();
+                break;
+        }
     }
 
     [RelayCommand]
@@ -182,6 +220,22 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private void OnBackToLiveRequested()
     {
         SelectedSection = NavigationSection.Live;
+    }
+
+    private void OnHistoryOpenReportRequested(SessionReport report)
+    {
+        OpenReport(report);
+    }
+
+    private void OnHistoryCompareRequested(long sessionId)
+    {
+        Compare?.SelectSessionForComparison(sessionId);
+        SelectedSection = NavigationSection.Compare;
+    }
+
+    private void OnHistoryChanged()
+    {
+        Compare?.Refresh();
     }
 
     private void OnLiveSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
