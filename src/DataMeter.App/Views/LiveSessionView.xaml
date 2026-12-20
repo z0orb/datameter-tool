@@ -56,6 +56,8 @@
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
 
@@ -89,8 +91,79 @@
       </DockPanel>
     </Border>
 
-    <!-- Top Session Control Bar -->
+    <!-- Watchdog Alert Banner -->
     <Border Grid.Row="1"
+            Margin="0,0,0,10"
+            Padding="14,10"
+            CornerRadius="6"
+            Background="#422006"
+            BorderBrush="#F59E0B"
+            BorderThickness="1"
+            Visibility="{Binding HasActiveAlertBanner, Converter={StaticResource BoolToVis}}">
+      <DockPanel LastChildFill="True">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button Content="{Binding AlertCount, StringFormat='Alert Log ({0})'}"
+                  Padding="10,4"
+                  Margin="8,0,6,0"
+                  Command="{Binding ToggleAlertLogCommand}" />
+          <Button Content="Dismiss"
+                  Padding="10,4"
+                  Command="{Binding DismissAlertBannerCommand}" />
+        </StackPanel>
+        <StackPanel>
+          <TextBlock Text="{Binding LatestAlertTitle}"
+                     FontWeight="SemiBold"
+                     Foreground="#FDE68A"
+                     FontSize="13" />
+          <TextBlock Text="{Binding LatestAlertMessage}"
+                     Foreground="#FEF3C7"
+                     FontSize="12"
+                     TextWrapping="Wrap"
+                     Margin="0,2,0,0" />
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- Collapsible Alert Log -->
+    <Border Grid.Row="2"
+            Margin="0,0,0,10"
+            Padding="12,8"
+            CornerRadius="6"
+            Background="#1C1917"
+            BorderBrush="#44403C"
+            BorderThickness="1"
+            MaxHeight="130"
+            Visibility="{Binding IsAlertLogExpanded, Converter={StaticResource BoolToVis}}">
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <ItemsControl ItemsSource="{Binding Alerts}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Grid Margin="0,2">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="52" />
+                  <ColumnDefinition Width="90" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="{Binding TimeText}" FontSize="11" Opacity="0.7" VerticalAlignment="Center" />
+                <Border Grid.Column="1"
+                        Margin="0,0,8,0"
+                        Padding="6,1"
+                        CornerRadius="3"
+                        Background="#451A03"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Center">
+                  <TextBlock Text="{Binding RuleBadge}" FontSize="10" Foreground="#FCD34D" />
+                </Border>
+                <TextBlock Grid.Column="2" Text="{Binding Message}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+    </Border>
+
+    <!-- Top Session Control Bar -->
+    <Border Grid.Row="3"
             Padding="12,10"
             CornerRadius="6"
             Background="#202020"
@@ -157,13 +230,19 @@
 
           <Button Content="Stop"
                   Padding="14,6"
+                  Margin="0,0,6,0"
                   Command="{Binding StopSessionCommand}" />
+
+          <Button Content="Tray"
+                  Padding="10,6"
+                  Command="{Binding MinimizeToTrayCommand}"
+                  ToolTip="Minimize to system tray and engage Gaming Mode" />
         </StackPanel>
       </Grid>
     </Border>
 
     <!-- KPI Cards -->
-    <UniformGrid Grid.Row="2" Columns="4" Margin="0,12,0,12">
+    <UniformGrid Grid.Row="4" Columns="4" Margin="0,12,0,12">
       <Border Margin="0,0,8,0"
               Padding="14,10"
               CornerRadius="6"
@@ -232,7 +311,7 @@
     </UniformGrid>
 
     <!-- Live ScottPlot 5 Timeline -->
-    <Border Grid.Row="3"
+    <Border Grid.Row="5"
             Margin="0,0,0,12"
             Padding="12,10"
             CornerRadius="6"
@@ -270,7 +349,7 @@
     </Border>
 
     <!-- Live Applications Table -->
-    <Border Grid.Row="4"
+    <Border Grid.Row="6"
             Padding="12,10"
             CornerRadius="6"
             Background="#202020"

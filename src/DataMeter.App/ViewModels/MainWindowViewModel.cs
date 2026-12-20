@@ -53,12 +53,22 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private string _recoveredBannerText = string.Empty;
 
-    public string StatusBarText => LiveSession.SessionState switch
+    public string StatusBarText
     {
-        SessionState.Running => "DataMeter · Logging · Read-Only ETW Monitor",
-        SessionState.Paused => "DataMeter · Paused · Read-Only ETW Monitor",
-        _ => "DataMeter · Ready · Read-Only ETW Monitor",
-    };
+        get
+        {
+            var state = LiveSession.SessionState switch
+            {
+                SessionState.Running => "Logging",
+                SessionState.Paused => "Paused",
+                _ => "Ready",
+            };
+
+            var mode = LiveSession.IsGamingModeActive ? " · Gaming Mode" : string.Empty;
+            var alerts = LiveSession.AlertCount > 0 ? $" · Alerts: {LiveSession.AlertCount}" : string.Empty;
+            return $"DataMeter · {state}{mode}{alerts} · Read-Only ETW Monitor";
+        }
+    }
 
     public string SectionTitle => SelectedSection switch
     {
@@ -176,7 +186,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void OnLiveSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(LiveSessionViewModel.SessionState))
+        if (e.PropertyName is nameof(LiveSessionViewModel.SessionState)
+            or nameof(LiveSessionViewModel.IsGamingModeActive)
+            or nameof(LiveSessionViewModel.AlertCount))
         {
             OnPropertyChanged(nameof(StatusBarText));
         }

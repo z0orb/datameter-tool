@@ -1,6 +1,7 @@
 using System.Windows;
 using DataMeter.App.Diagnostics;
 using DataMeter.App.Services;
+using DataMeter.App.Tray;
 using DataMeter.App.ViewModels;
 using DataMeter.Capture.Etw;
 using DataMeter.Capture.Network;
@@ -9,6 +10,7 @@ using DataMeter.Capture.Window;
 using DataMeter.Core.Abstractions;
 using DataMeter.Core.Attribution;
 using DataMeter.Core.Engine;
+using DataMeter.Core.Watchdog;
 using DataMeter.Storage;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -37,6 +39,44 @@ public partial class App : Application
 
         var mainWindow = _serviceProvider.GetRequiredService<MainWindow>();
         MainWindow = mainWindow;
+
+        var trayService = _serviceProvider.GetRequiredService<TrayService>();
+        var alertNotifier = _serviceProvider.GetRequiredService<AlertNotifier>();
+        trayService.StartRequested += () =>
+        {
+            if (mainViewModel.LiveSession.StartSessionCommand.CanExecute(null))
+            {
+                mainViewModel.LiveSession.StartSessionCommand.Execute(null);
+            }
+        };
+        trayService.PauseRequested += () =>
+        {
+            if (mainViewModel.LiveSession.PauseSessionCommand.CanExecute(null))
+            {
+                mainViewModel.LiveSession.PauseSessionCommand.Execute(null);
+            }
+        };
+        trayService.ResumeRequested += () =>
+        {
+            if (mainViewModel.LiveSession.ResumeSessionCommand.CanExecute(null))
+            {
+                mainViewModel.LiveSession.ResumeSessionCommand.Execute(null);
+            }
+        };
+        trayService.StopRequested += () =>
+        {
+            if (mainViewModel.LiveSession.StopSessionCommand.CanExecute(null))
+            {
+                mainViewModel.LiveSession.StopSessionCommand.Execute(null);
+            }
+        };
+        trayService.AudioChimeToggled += enabled =>
+        {
+            alertNotifier.AudioChimeEnabled = enabled;
+            mainViewModel.LiveSession.AudioChimeEnabled = enabled;
+        };
+        trayService.Initialize(mainWindow.RestoreFromTray, mainWindow.ExitApplication);
+
         mainWindow.Show();
     }
 
@@ -66,6 +106,7 @@ public partial class App : Application
         services.AddSingleton<TrafficFilter>();
         services.AddSingleton<SpikeDetector>();
         services.AddSingleton<ActionClassifier>();
+        services.AddSingleton<WatchdogEvaluator>();
         services.AddSingleton<SessionAggregator>();
         services.AddSingleton<SessionController>();
 
@@ -77,6 +118,13 @@ public partial class App : Application
         services.AddSingleton<ISystemSettingsLauncher, WindowsSystemSettingsLauncher>();
         services.AddSingleton<IAppIconProvider, AppIconCache>();
         services.AddSingleton<IReportExportService, WpfReportExportService>();
+
+        services.AddSingleton<TrayService>();
+        services.AddSingleton<ITrayService>(sp => sp.GetRequiredService<TrayService>());
+        services.AddSingleton<IToastNotifier>(sp => sp.GetRequiredService<TrayService>());
+        services.AddSingleton<IAudioChimePlayer, SystemAudioChimePlayer>();
+        services.AddSingleton<AlertNotifier>();
+        services.AddSingleton<GamingModeController>();
 
         services.AddSingleton<LiveSessionViewModel>();
         services.AddSingleton<SessionReportViewModel>();

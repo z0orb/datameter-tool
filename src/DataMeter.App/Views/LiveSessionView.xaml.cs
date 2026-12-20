@@ -53,6 +53,7 @@ public partial class LiveSessionView : UserControl
         Timeline.Hydrate(_viewModel.TimelineHistory);
 
         _viewModel.TimelinePointAdded += OnTimelinePointAdded;
+        _viewModel.TimelineHydrateRequested += OnTimelineHydrateRequested;
         _viewModel.TimelineResetRequested += OnTimelineResetRequested;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
     }
@@ -65,6 +66,7 @@ public partial class LiveSessionView : UserControl
         }
 
         _viewModel.TimelinePointAdded -= OnTimelinePointAdded;
+        _viewModel.TimelineHydrateRequested -= OnTimelineHydrateRequested;
         _viewModel.TimelineResetRequested -= OnTimelineResetRequested;
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
         _viewModel = null;
@@ -73,6 +75,11 @@ public partial class LiveSessionView : UserControl
     private void OnTimelinePointAdded(TimelinePoint point)
     {
         Timeline.AppendPoint(point);
+    }
+
+    private void OnTimelineHydrateRequested(IReadOnlyList<TimelinePoint> points)
+    {
+        Timeline.Hydrate(points);
     }
 
     private void OnTimelineResetRequested()

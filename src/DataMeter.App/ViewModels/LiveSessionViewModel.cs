@@ -2,11 +2,13 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DataMeter.App.Services;
+using DataMeter.App.Tray;
 using DataMeter.Core.Abstractions;
 using DataMeter.Core.Attribution;
 using DataMeter.Core.Engine;
 using DataMeter.Core.Formatting;
 using DataMeter.Core.Models;
+using DataMeter.Core.Watchdog;
 
 namespace DataMeter.App.ViewModels;
 
@@ -23,9 +25,19 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
     private readonly IAppIconProvider _iconProvider;
     private readonly IClock _clock;
     private readonly SessionStorageWriter _storageWriter;
+    private readonly WatchdogEvaluator _watchdogEvaluator;
+    private readonly AlertNotifier? _alertNotifier;
+    private readonly GamingModeController? _gamingModeController;
+    private readonly ITrayService? _trayService;
     private readonly Dictionary<string, LiveAppRowViewModel> _allRowsByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<TimelinePoint> _timelineHistory = [];
+    private readonly object _backgroundLock = new();
+    private readonly List<TimelinePoint> _bufferedTimelinePoints = [];
+    private readonly List<AlertEvent> _sessionAlerts = [];
 
+    private SecondTickSnapshot? _latestSnapshot;
+    private bool _hasUnreadAlert;
+    private int _suppressedUiTickCount;
     private bool _updatingAdapters;
     private bool _disposed;
 
@@ -38,7 +50,11 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         IAppIconProvider iconProvider,
         ISessionRepository? sessionRepository = null,
         ActionClassifier? actionClassifier = null,
-        IClock? clock = null)
+        IClock? clock = null,
+        WatchdogEvaluator? watchdogEvaluator = null,
+        AlertNotifier? alertNotifier = null,
+        GamingModeController? gamingModeController = null,
+        ITrayService? trayService = null)
     {
         ArgumentNullException.ThrowIfNull(sessionController);
         ArgumentNullException.ThrowIfNull(trafficFilter);
@@ -55,6 +71,11 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         _iconProvider = iconProvider;
         _clock = clock ?? new SystemClock();
         _storageWriter = new SessionStorageWriter(sessionRepository, actionClassifier);
+        _watchdogEvaluator = watchdogEvaluator ?? new WatchdogEvaluator();
+        _alertNotifier = alertNotifier;
+        _gamingModeController = gamingModeController;
+        _trayService = trayService;
+        _audioChimeEnabled = _alertNotifier?.AudioChimeEnabled ?? true;
 
         SortModes =
         [
@@ -76,16 +97,26 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         _adapterMonitor.AdaptersChanged += OnAdaptersChanged;
         _sessionController.TickEmitted += OnTickEmitted;
         _sessionController.StateChanged += OnStateChanged;
+
+        if (_gamingModeController is not null)
+        {
+            _gamingModeController.EnteredGamingMode += OnEnteredGamingMode;
+            _gamingModeController.ExitedGamingMode += OnExitedGamingMode;
+        }
     }
 
     public ObservableCollection<AdapterOptionViewModel> AdapterOptions { get; } = [];
     public ObservableCollection<LiveAppRowViewModel> Apps { get; } = [];
+    public ObservableCollection<AlertLogItemViewModel> Alerts { get; } = [];
     public IReadOnlyList<LiveAppSortMode> SortModes { get; }
     public IReadOnlyList<TimelinePoint> TimelineHistory => _timelineHistory;
+    public int SuppressedUiTickCount => Volatile.Read(ref _suppressedUiTickCount);
 
     public event Action<TimelinePoint>? TimelinePointAdded;
+    public event Action<IReadOnlyList<TimelinePoint>>? TimelineHydrateRequested;
     public event Action? TimelineResetRequested;
     public event Action<SessionReport>? SessionReportReady;
+    public event Action? MinimizeToTrayRequested;
 
     [ObservableProperty]
     private AdapterOptionViewModel? _selectedAdapter;
@@ -166,6 +197,38 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private string _errorBannerMessage = string.Empty;
 
+    [ObservableProperty]
+    private int _alertCount;
+
+    [ObservableProperty]
+    private bool _hasAlerts;
+
+    [ObservableProperty]
+    private bool _hasActiveAlertBanner;
+
+    [ObservableProperty]
+    private string _latestAlertTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _latestAlertMessage = string.Empty;
+
+    [ObservableProperty]
+    private bool _isAlertLogExpanded;
+
+    [ObservableProperty]
+    private bool _isGamingModeActive;
+
+    [ObservableProperty]
+    private bool _audioChimeEnabled = true;
+
+    partial void OnAudioChimeEnabledChanged(bool value)
+    {
+        if (_alertNotifier is not null)
+        {
+            _alertNotifier.AudioChimeEnabled = value;
+        }
+    }
+
     partial void OnSelectedAdapterChanged(AdapterOptionViewModel? value)
     {
         if (_updatingAdapters)
@@ -192,6 +255,8 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
     {
         ClearError();
         ResetLiveDisplay();
+        _watchdogEvaluator.Reset();
+        _trayService?.ClearAlertIndicator();
         ApplyFilterOptions();
 
         try
@@ -257,6 +322,26 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         IsFullSessionChart = fullSession;
     }
 
+    [RelayCommand]
+    private void DismissAlertBanner()
+    {
+        HasActiveAlertBanner = false;
+        _hasUnreadAlert = false;
+        _trayService?.ClearAlertIndicator();
+    }
+
+    [RelayCommand]
+    private void ToggleAlertLog()
+    {
+        IsAlertLogExpanded = !IsAlertLogExpanded;
+    }
+
+    [RelayCommand]
+    private void MinimizeToTray()
+    {
+        MinimizeToTrayRequested?.Invoke();
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -268,6 +353,12 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         _adapterMonitor.AdaptersChanged -= OnAdaptersChanged;
         _sessionController.TickEmitted -= OnTickEmitted;
         _sessionController.StateChanged -= OnStateChanged;
+        if (_gamingModeController is not null)
+        {
+            _gamingModeController.EnteredGamingMode -= OnEnteredGamingMode;
+            _gamingModeController.ExitedGamingMode -= OnExitedGamingMode;
+        }
+
         _storageWriter.Dispose();
     }
 
@@ -290,6 +381,20 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
 
     private void OnStateChanged(SessionState state)
     {
+        long rx;
+        long tx;
+        long total;
+        lock (_backgroundLock)
+        {
+            rx = _latestSnapshot?.TickRxBytes ?? 0;
+            tx = _latestSnapshot?.TickTxBytes ?? 0;
+            total = _latestSnapshot is not null
+                ? _latestSnapshot.CumulativeRxBytes + _latestSnapshot.CumulativeTxBytes
+                : 0;
+        }
+
+        _trayService?.UpdateState(state, _hasUnreadAlert, rx, tx, total);
+
         _uiDispatcher.Invoke(() =>
         {
             if (_disposed)
@@ -305,6 +410,47 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
     {
         _storageWriter.RecordTick(snapshot);
 
+        var newAlerts = _watchdogEvaluator.Evaluate(snapshot);
+        if (newAlerts.Count > 0)
+        {
+            foreach (var alert in newAlerts)
+            {
+                _storageWriter.RecordAlert(alert);
+                _alertNotifier?.Notify(alert);
+            }
+
+            lock (_backgroundLock)
+            {
+                _sessionAlerts.AddRange(newAlerts);
+                _hasUnreadAlert = true;
+            }
+        }
+
+        var point = new TimelinePoint(
+            snapshot.SecondOffset,
+            snapshot.TickRxBytes / 1000.0,
+            snapshot.TickTxBytes / 1000.0);
+
+        lock (_backgroundLock)
+        {
+            _latestSnapshot = snapshot;
+            _bufferedTimelinePoints.Add(point);
+        }
+
+        _trayService?.UpdateState(
+            snapshot.State,
+            _hasUnreadAlert,
+            snapshot.TickRxBytes,
+            snapshot.TickTxBytes,
+            snapshot.CumulativeRxBytes + snapshot.CumulativeTxBytes);
+
+        // Gaming Mode suspends all UI dispatcher calls, collection updates, and chart redraws.
+        if (_gamingModeController?.IsGamingModeActive == true)
+        {
+            Interlocked.Increment(ref _suppressedUiTickCount);
+            return;
+        }
+
         _uiDispatcher.Invoke(() =>
         {
             if (_disposed)
@@ -312,11 +458,63 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            ApplySnapshot(snapshot);
+            ApplySnapshot(snapshot, point);
+            SyncAlertLogUi();
         });
     }
 
-    private void ApplySnapshot(SecondTickSnapshot snapshot)
+    private void OnEnteredGamingMode()
+    {
+        IsGamingModeActive = true;
+    }
+
+    private void OnExitedGamingMode()
+    {
+        _hasUnreadAlert = false;
+        _trayService?.ClearAlertIndicator();
+
+        _uiDispatcher.Invoke(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            IsGamingModeActive = false;
+            HydrateFromBackgroundState();
+        });
+    }
+
+    private void HydrateFromBackgroundState()
+    {
+        SecondTickSnapshot? latest;
+        List<TimelinePoint> bufferedPoints;
+
+        lock (_backgroundLock)
+        {
+            latest = _latestSnapshot;
+            bufferedPoints = [.. _bufferedTimelinePoints];
+        }
+
+        if (latest is not null)
+        {
+            ApplySnapshotData(latest);
+        }
+
+        _timelineHistory.Clear();
+        _timelineHistory.AddRange(bufferedPoints);
+        TimelineHydrateRequested?.Invoke(_timelineHistory);
+        SyncAlertLogUi();
+    }
+
+    private void ApplySnapshot(SecondTickSnapshot snapshot, TimelinePoint point)
+    {
+        ApplySnapshotData(snapshot);
+        _timelineHistory.Add(point);
+        TimelinePointAdded?.Invoke(point);
+    }
+
+    private void ApplySnapshotData(SecondTickSnapshot snapshot)
     {
         const ByteUnitMode unitMode = ByteUnitMode.Decimal;
 
@@ -348,13 +546,35 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
 
         ActiveAppCount = _allRowsByKey.Count;
         SyncVisibleRows();
+    }
 
-        var point = new TimelinePoint(
-            snapshot.SecondOffset,
-            snapshot.TickRxBytes / 1000.0,
-            snapshot.TickTxBytes / 1000.0);
-        _timelineHistory.Add(point);
-        TimelinePointAdded?.Invoke(point);
+    private void SyncAlertLogUi()
+    {
+        List<AlertEvent> snapshotAlerts;
+        lock (_backgroundLock)
+        {
+            if (_sessionAlerts.Count == Alerts.Count)
+            {
+                return;
+            }
+
+            snapshotAlerts = [.. _sessionAlerts];
+        }
+
+        for (var i = Alerts.Count; i < snapshotAlerts.Count; i++)
+        {
+            Alerts.Insert(0, new AlertLogItemViewModel(snapshotAlerts[i]));
+        }
+
+        AlertCount = snapshotAlerts.Count;
+        HasAlerts = snapshotAlerts.Count > 0;
+        if (snapshotAlerts.Count > 0)
+        {
+            var latest = snapshotAlerts[^1];
+            LatestAlertTitle = latest.Title;
+            LatestAlertMessage = latest.Message;
+            HasActiveAlertBanner = true;
+        }
     }
 
     private void SyncVisibleRows()
@@ -529,7 +749,23 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
     {
         _allRowsByKey.Clear();
         Apps.Clear();
+        Alerts.Clear();
         _timelineHistory.Clear();
+        lock (_backgroundLock)
+        {
+            _bufferedTimelinePoints.Clear();
+            _sessionAlerts.Clear();
+            _latestSnapshot = null;
+            _hasUnreadAlert = false;
+        }
+
+        Interlocked.Exchange(ref _suppressedUiTickCount, 0);
+        AlertCount = 0;
+        HasAlerts = false;
+        HasActiveAlertBanner = false;
+        LatestAlertTitle = string.Empty;
+        LatestAlertMessage = string.Empty;
+        IsAlertLogExpanded = false;
         ElapsedText = "00:00";
         LiveDownRateText = "0 B/s";
         LiveUpRateText = "0 B/s";
