@@ -12,6 +12,8 @@ public static class TrayIconFactory
     private static readonly Dictionary<TrayState, Icon> Cache = [];
     private static readonly object SyncLock = new();
 
+    public static Icon CreateIconCopy(TrayState state) => (Icon)GetIcon(state).Clone();
+
     public static Icon GetIcon(TrayState state)
     {
         lock (SyncLock)

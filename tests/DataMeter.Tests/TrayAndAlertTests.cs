@@ -149,6 +149,20 @@ public sealed class TrayAndAlertTests
         Assert.Same(icon, cached);
     }
 
+    [Fact]
+    public void TrayIconFactory_CreateIconCopy_DisposingCopyDoesNotAffectSubsequentCopies()
+    {
+        using (var first = TrayIconFactory.CreateIconCopy(TrayState.Alert))
+        {
+            Assert.NotEqual(IntPtr.Zero, first.Handle);
+            Assert.Equal(32, first.Width);
+        }
+
+        using var second = TrayIconFactory.CreateIconCopy(TrayState.Alert);
+        Assert.NotEqual(IntPtr.Zero, second.Handle);
+        Assert.Equal(32, second.Width);
+    }
+
     private sealed class ToastNotifierSpy : IToastNotifier
     {
         public List<(string Title, string Message, bool IsWarning)> Toasts { get; } = [];

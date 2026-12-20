@@ -20,6 +20,7 @@ public sealed class TrayService : ITrayService
     private MenuItem? _closeToTrayItem;
 
     private SessionState _lastSessionState = SessionState.Idle;
+    private TrayState? _appliedTrayState;
     private bool _hasUnreadAlert;
     private long _lastTickRxBytes;
     private long _lastTickTxBytes;
@@ -59,12 +60,14 @@ public sealed class TrayService : ITrayService
             _taskbarIcon = new TaskbarIcon
             {
                 ToolTipText = TrayStatusFormatter.FormatTooltip(TrayState.Idle, 0, 0, 0),
-                Icon = TrayIconFactory.GetIcon(TrayState.Idle),
+                Icon = TrayIconFactory.CreateIconCopy(TrayState.Idle),
                 ContextMenu = contextMenu,
                 LeftClickCommand = openCommand,
                 DoubleClickCommand = openCommand,
                 NoLeftClickDelay = true,
             };
+
+            _appliedTrayState = TrayState.Idle;
 
             _taskbarIcon.ForceCreate(enablesEfficiencyMode: false);
             ApplyMenuState(SessionState.Idle);
@@ -100,7 +103,13 @@ public sealed class TrayService : ITrayService
                 return;
             }
 
-            _taskbarIcon.Icon = TrayIconFactory.GetIcon(trayState);
+            if (_appliedTrayState != trayState)
+            {
+                // H.NotifyIcon disposes the previous Icon instance when Icon changes, so pass an owned clone.
+                _taskbarIcon.Icon = TrayIconFactory.CreateIconCopy(trayState);
+                _appliedTrayState = trayState;
+            }
+
             _taskbarIcon.ToolTipText = tooltip;
             ApplyMenuState(sessionState);
         });
@@ -144,6 +153,7 @@ public sealed class TrayService : ITrayService
         {
             _taskbarIcon?.Dispose();
             _taskbarIcon = null;
+            _appliedTrayState = null;
         });
     }
 

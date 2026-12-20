@@ -102,7 +102,8 @@
             Visibility="{Binding HasActiveAlertBanner, Converter={StaticResource BoolToVis}}">
       <DockPanel LastChildFill="True">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-          <Button Content="{Binding AlertCount, StringFormat='Alert Log ({0})'}"
+          <Button Content="{Binding AlertCount}"
+                  ContentStringFormat="Alert Log ({0})"
                   Padding="10,4"
                   Margin="8,0,6,0"
                   Command="{Binding ToggleAlertLogCommand}" />
