@@ -38,6 +38,7 @@ public sealed class SettingsLauncherSpy : ISystemSettingsLauncher
 
 public sealed class StubWindowTitleMonitor : IWindowTitleMonitor
 {
+    public WindowTitlePrivacyMode PrivacyMode { get; set; } = WindowTitlePrivacyMode.Full;
     public WindowSample? Current { get; set; }
     public Exception? ThrowOnRead { get; set; }
 
@@ -466,6 +467,43 @@ public sealed class FakeSessionRepository : ISessionRepository
         }
     }
 
+    public long DatabaseSizeBytes { get; set; } = 4096;
+    public int DeleteAllSessionsCalls { get; private set; }
+    public int VacuumCalls { get; private set; }
+
+    public long GetDatabaseSizeBytes() => DatabaseSizeBytes;
+
+    public void DeleteAllSessions()
+    {
+        lock (_sync)
+        {
+            DeleteAllSessionsCalls++;
+            _sessions.Clear();
+            DatabaseSizeBytes = 0;
+        }
+    }
+
+    public void Vacuum()
+    {
+        lock (_sync)
+        {
+            VacuumCalls++;
+        }
+    }
+
+    public void SeedSession(SessionReport report)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        lock (_sync)
+        {
+            _sessions[report.Session.Id] = new StoredSession(report.Session, report);
+            if (report.Session.Id >= _nextId)
+            {
+                _nextId = report.Session.Id + 1;
+            }
+        }
+    }
+
     private sealed record StoredSession(SessionRecord Record, SessionReport Report);
 }
 
@@ -521,6 +559,52 @@ public sealed class SessionRepositorySpy : ISessionRepository
     public void DeleteSession(long sessionId)
     {
         DeletedSessionIds.Add(sessionId);
+    }
+
+    public long DatabaseSizeBytes { get; set; } = 8192;
+    public int DeleteAllSessionsCalls { get; private set; }
+    public int VacuumCalls { get; private set; }
+
+    public long GetDatabaseSizeBytes() => DatabaseSizeBytes;
+
+    public void DeleteAllSessions()
+    {
+        DeleteAllSessionsCalls++;
+    }
+
+    public void Vacuum()
+    {
+        VacuumCalls++;
+    }
+}
+
+public sealed class InMemorySettingsStore : ISettingsStore
+{
+    public string SettingsPath { get; set; } = "C:\\Fake\\settings.json";
+    public bool LastLoadRecoveredFromCorruption { get; set; }
+    public AppSettings StoredSettings { get; set; } = AppSettings.Default;
+    public int SaveCalls { get; private set; }
+    public AppSettings? LastSavedSettings { get; private set; }
+
+    public AppSettings Load() => StoredSettings;
+
+    public void Save(AppSettings settings)
+    {
+        SaveCalls++;
+        LastSavedSettings = settings;
+        StoredSettings = settings;
+    }
+}
+
+public sealed class StubConfirmationDialogService : IConfirmationDialogService
+{
+    public bool ResultToReturn { get; set; } = true;
+    public List<(string Title, string Message)> Prompts { get; } = [];
+
+    public bool Confirm(string title, string message)
+    {
+        Prompts.Add((title, message));
+        return ResultToReturn;
     }
 }
 
