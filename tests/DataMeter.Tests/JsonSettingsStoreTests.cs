@@ -128,4 +128,17 @@ public sealed class JsonSettingsStoreTests : IDisposable
         Assert.Equal(AppSettings.MinBackgroundUploadCooldownSeconds, loaded.EffectiveWatchdog.BackgroundUploadCooldownSeconds);
         Assert.Equal(ByteUnitMode.Binary, loaded.EffectiveWatchdog.UnitMode);
     }
+
+    [Fact]
+    public void Save_DoesNotSerializeComputedEffectiveWatchdogProperty()
+    {
+        var path = Path.Combine(_tempDir, "clean.json");
+        var store = new JsonSettingsStore(path);
+
+        store.Save(AppSettings.Default);
+        var json = File.ReadAllText(path);
+
+        Assert.Contains("\"watchdog\"", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"effectiveWatchdog\"", json, StringComparison.Ordinal);
+    }
 }
