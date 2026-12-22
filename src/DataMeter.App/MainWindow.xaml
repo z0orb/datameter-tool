@@ -5,6 +5,7 @@
         xmlns:views="clr-namespace:DataMeter.App.Views"
         xmlns:vm="clr-namespace:DataMeter.App.ViewModels"
         Title="DataMeter"
+        Icon="pack://application:,,,/Assets/datameter.ico"
         Width="1180"
         Height="760"
         MinWidth="920"

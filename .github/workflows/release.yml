@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0) for dry-run build'
+        required: false
+        default: 'v1.0.0-dev'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { '${{ inputs.tag }}' }
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = 'v1.0.0-dev' }
+          Write-Output "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Restore dependencies
+        run: dotnet restore DataMeter.sln
+
+      - name: Verify formatting
+        run: dotnet format DataMeter.sln --verify-no-changes --no-restore
+
+      - name: Run unit and integration tests
+        run: dotnet test DataMeter.sln -c Release --no-restore --verbosity normal
+
+      - name: Publish portable win-x64 build
+        shell: pwsh
+        run: |
+          $tag = '${{ steps.meta.outputs.tag }}'
+          $outDir = "publish/DataMeter-$tag-win-x64"
+          dotnet publish src/DataMeter.App/DataMeter.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=false `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            -o $outDir
+          Copy-Item LICENSE, README.md -Destination $outDir
+
+      - name: Package ZIP and SHA-256 checksum
+        shell: pwsh
+        run: |
+          $tag = '${{ steps.meta.outputs.tag }}'
+          $dirName = "DataMeter-$tag-win-x64"
+          $zipPath = "publish/$dirName.zip"
+          $shaPath = "$zipPath.sha256"
+          Compress-Archive -Path "publish/$dirName\*" -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $dirName.zip" | Set-Content -Path $shaPath -NoNewline -Encoding ascii
+          Get-Content $shaPath
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DataMeter-${{ steps.meta.outputs.tag }}-win-x64
+          path: |
+            publish/DataMeter-${{ steps.meta.outputs.tag }}-win-x64.zip
+            publish/DataMeter-${{ steps.meta.outputs.tag }}-win-x64.zip.sha256
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = '${{ steps.meta.outputs.tag }}'
+          $zipPath = "publish/DataMeter-$tag-win-x64.zip"
+          $shaPath = "$zipPath.sha256"
+          gh release create $tag $zipPath $shaPath --title "DataMeter $tag" --generate-notes
