@@ -21,6 +21,8 @@ public sealed class TrayService : ITrayService
 
     private SessionState _lastSessionState = SessionState.Idle;
     private TrayState? _appliedTrayState;
+    private string? _appliedTooltip;
+    private SessionState? _appliedMenuSessionState;
     private bool _hasUnreadAlert;
     private long _lastTickRxBytes;
     private long _lastTickTxBytes;
@@ -58,9 +60,10 @@ public sealed class TrayService : ITrayService
             var contextMenu = BuildContextMenu(openWindow, exitApplication);
             var openCommand = new RelayCommand(openWindow);
 
+            var initialTooltip = TrayStatusFormatter.FormatTooltip(TrayState.Idle, 0, 0, 0);
             _taskbarIcon = new TaskbarIcon
             {
-                ToolTipText = TrayStatusFormatter.FormatTooltip(TrayState.Idle, 0, 0, 0),
+                ToolTipText = initialTooltip,
                 Icon = TrayIconFactory.CreateIconCopy(TrayState.Idle),
                 ContextMenu = contextMenu,
                 LeftClickCommand = openCommand,
@@ -69,6 +72,8 @@ public sealed class TrayService : ITrayService
             };
 
             _appliedTrayState = TrayState.Idle;
+            _appliedTooltip = initialTooltip;
+            _appliedMenuSessionState = SessionState.Idle;
 
             _taskbarIcon.ForceCreate(enablesEfficiencyMode: false);
             ApplyMenuState(SessionState.Idle);
@@ -109,6 +114,13 @@ public sealed class TrayService : ITrayService
         var trayState = TrayStatusFormatter.ResolveState(sessionState, hasUnreadAlert);
         var tooltip = TrayStatusFormatter.FormatTooltip(trayState, tickRxBytes, tickTxBytes, totalBytes, UnitMode);
 
+        if (_appliedTrayState == trayState
+            && _appliedMenuSessionState == sessionState
+            && string.Equals(_appliedTooltip, tooltip, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         _uiDispatcher.Invoke(() =>
         {
             if (_disposed || _taskbarIcon is null)
@@ -123,8 +135,17 @@ public sealed class TrayService : ITrayService
                 _appliedTrayState = trayState;
             }
 
-            _taskbarIcon.ToolTipText = tooltip;
-            ApplyMenuState(sessionState);
+            if (!string.Equals(_appliedTooltip, tooltip, StringComparison.Ordinal))
+            {
+                _taskbarIcon.ToolTipText = tooltip;
+                _appliedTooltip = tooltip;
+            }
+
+            if (_appliedMenuSessionState != sessionState)
+            {
+                ApplyMenuState(sessionState);
+                _appliedMenuSessionState = sessionState;
+            }
         });
     }
 
@@ -167,6 +188,8 @@ public sealed class TrayService : ITrayService
             _taskbarIcon?.Dispose();
             _taskbarIcon = null;
             _appliedTrayState = null;
+            _appliedTooltip = null;
+            _appliedMenuSessionState = null;
         });
     }
 

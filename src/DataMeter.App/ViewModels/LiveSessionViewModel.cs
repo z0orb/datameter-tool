@@ -268,12 +268,14 @@ public sealed partial class LiveSessionViewModel : ObservableObject, IDisposable
         }
         catch (UnauthorizedAccessException ex)
         {
+            _storageWriter.AbortSession();
             SetError(
                 "Administrator Elevation Required",
                 $"Unable to start the ETW capture session ({ex.Message}). Relaunch DataMeter as Administrator via the UAC prompt.");
         }
         catch (Exception ex)
         {
+            _storageWriter.AbortSession();
             SetError(
                 "Unable to Start ETW Capture",
                 $"ETW session initialization failed: {ex.Message}. Check if another trace session hit the system limit, then try again.");

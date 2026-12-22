@@ -136,6 +136,17 @@ public sealed class SessionRepository : ISessionRepository
         }
 
         tx.Commit();
+
+        try
+        {
+            using var checkpointCmd = connection.CreateCommand();
+            checkpointCmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+            checkpointCmd.ExecuteNonQuery();
+        }
+        catch (SqliteException)
+        {
+            // Best-effort checkpoint; SQLite will auto-checkpoint when readers finish.
+        }
     }
 
     public IReadOnlyList<SessionRecord> RecoverInterruptedSessions(DateTimeOffset recoveredAtUtc)

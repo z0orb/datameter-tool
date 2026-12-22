@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace DataMeter.Core.Models;
 
 public sealed record AppSettings(
@@ -24,6 +26,7 @@ public sealed record AppSettings(
 
     public static AppSettings Default { get; } = new(Watchdog: WatchdogOptions.Default);
 
+    [JsonIgnore]
     public WatchdogOptions EffectiveWatchdog => Watchdog ?? WatchdogOptions.Default;
 
     public AppSettings Sanitize()

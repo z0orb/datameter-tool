@@ -20,6 +20,7 @@ public sealed class SessionStorageWriter : IDisposable
 
     private long? _activeSessionId;
     private SessionMetadata? _activeMetadata;
+    private SecondTickSnapshot? _lastFullSnapshot;
     private Task _flushChain = Task.CompletedTask;
     private bool _disposed;
 
@@ -61,6 +62,7 @@ public sealed class SessionStorageWriter : IDisposable
             _recordedAlerts.Clear();
             _activeMetadata = metadata;
             _activeSessionId = sessionId;
+            _lastFullSnapshot = null;
         }
     }
 
@@ -73,7 +75,10 @@ public sealed class SessionStorageWriter : IDisposable
 
         lock (_syncLock)
         {
-            _allTicks.Add(snapshot);
+            // Keep compact ticks for post-session classification; only the final tick needs full Apps lists.
+            _lastFullSnapshot = snapshot;
+            var compact = snapshot.Apps.Count > 0 ? snapshot with { Apps = [] } : snapshot;
+            _allTicks.Add(compact);
             _pendingBatch.Add(snapshot);
             sessionId = _activeSessionId;
 
@@ -133,12 +138,53 @@ public sealed class SessionStorageWriter : IDisposable
         }
     }
 
+    public void AbortSession()
+    {
+        Task flushToWait;
+        long? sessionId;
+
+        lock (_syncLock)
+        {
+            flushToWait = _flushChain;
+            sessionId = _activeSessionId;
+
+            _allTicks.Clear();
+            _pendingBatch.Clear();
+            _recordedAlerts.Clear();
+            _activeSessionId = null;
+            _activeMetadata = null;
+            _lastFullSnapshot = null;
+        }
+
+        try
+        {
+            flushToWait.GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // Best-effort wait before deleting the aborted session row.
+        }
+
+        if (_repository is not null && sessionId.HasValue)
+        {
+            try
+            {
+                _repository.DeleteSession(sessionId.Value);
+            }
+            catch
+            {
+                // Never mask the original startup failure when cleaning up an aborted session.
+            }
+        }
+    }
+
     public SessionReport CompleteSession(DateTimeOffset endedAtUtc, SessionMetadata? fallbackMetadata = null)
     {
         Task flushToWait;
         List<SecondTickSnapshot> allTicksCopy;
         List<SecondTickSnapshot> remainingBatch;
         List<SessionAlertRecord> alertsCopy;
+        SecondTickSnapshot? lastFullSnapshot;
         long? sessionId;
         SessionMetadata metadata;
 
@@ -148,6 +194,7 @@ public sealed class SessionStorageWriter : IDisposable
             allTicksCopy = [.. _allTicks];
             remainingBatch = [.. _pendingBatch];
             alertsCopy = [.. _recordedAlerts];
+            lastFullSnapshot = _lastFullSnapshot;
             sessionId = _activeSessionId;
             metadata = _activeMetadata ?? fallbackMetadata ?? new SessionMetadata(
                 endedAtUtc,
@@ -162,6 +209,7 @@ public sealed class SessionStorageWriter : IDisposable
             _recordedAlerts.Clear();
             _activeSessionId = null;
             _activeMetadata = null;
+            _lastFullSnapshot = null;
         }
 
         // Wait for any in-flight batched write before performing the final commit.
@@ -186,7 +234,7 @@ public sealed class SessionStorageWriter : IDisposable
             }
         }
 
-        return BuildInMemoryReport(metadata, endedAtUtc, allTicksCopy, attribution, alertsCopy);
+        return BuildInMemoryReport(metadata, endedAtUtc, allTicksCopy, lastFullSnapshot, attribution, alertsCopy);
     }
 
     public void Dispose()
@@ -217,14 +265,15 @@ public sealed class SessionStorageWriter : IDisposable
         SessionMetadata metadata,
         DateTimeOffset endedAtUtc,
         List<SecondTickSnapshot> ticks,
+        SecondTickSnapshot? lastFullSnapshot,
         AttributionReport attribution,
         IReadOnlyList<SessionAlertRecord> alerts)
     {
-        var lastTick = ticks.Count > 0 ? ticks[^1] : null;
+        var lastTick = lastFullSnapshot ?? (ticks.Count > 0 ? ticks[^1] : null);
         var activeSeconds = lastTick?.SecondOffset ?? 0;
         var totalRx = lastTick?.CumulativeRxBytes ?? 0;
         var totalTx = lastTick?.CumulativeTxBytes ?? 0;
-        var apps = lastTick?.Apps ?? [];
+        var apps = lastFullSnapshot?.Apps ?? lastTick?.Apps ?? [];
 
         var session = new SessionRecord(
             Id: 0,

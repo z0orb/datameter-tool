@@ -30,6 +30,7 @@ public partial class App : Application
 
         var crashLogger = _serviceProvider.GetRequiredService<CrashLogger>();
         crashLogger.Attach(this);
+        AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
 
         var repository = _serviceProvider.GetRequiredService<ISessionRepository>();
         repository.Initialize();
@@ -86,8 +87,21 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
         _serviceProvider?.Dispose();
         base.OnExit(e);
+    }
+
+    private static void OnProcessExit(object? sender, EventArgs e)
+    {
+        try
+        {
+            EtwSessionManager.CleanupStaleSession();
+        }
+        catch
+        {
+            // Best-effort cleanup on process termination.
+        }
     }
 
     private void ApplySettings(Core.Models.AppSettings settings)

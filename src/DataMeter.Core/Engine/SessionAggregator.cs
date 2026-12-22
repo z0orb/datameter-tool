@@ -10,6 +10,7 @@ public sealed class SessionAggregator
     private const int MaxRemoteIpsPerPid = 256;
     private const int MaxTopDomainsPerApp = 25;
     private const int DnsPruneIntervalTicks = 60;
+    private const int ExitedPruneGraceSeconds = 5;
 
     private readonly TrafficFilter _trafficFilter;
     private readonly IProcessMetadataResolver _metadataResolver;
@@ -25,9 +26,11 @@ public sealed class SessionAggregator
     private readonly object _flushLock = new();
     private readonly Dictionary<(int Pid, long StartTimeTicks), ProcessAccumulator> _accumulators = new();
     private readonly Dictionary<int, long> _activePidStartTimes = new();
+    private readonly Dictionary<int, int> _exitedPidSinceSecond = new();
     private readonly Dictionary<string, (long PeakRx, long PeakTx)> _peakRatesByApp = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (long ForegroundBytes, long BackgroundBytes)> _focusBytesByApp = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Dictionary<string, DomainAccumulator>> _domainTotalsByApp = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<DomainTrafficSummary>> _cachedDomainSummariesByApp = new(StringComparer.OrdinalIgnoreCase);
 
     private int _acceptingTraffic;
     private int _activeSeconds;
@@ -129,6 +132,8 @@ public sealed class SessionAggregator
         {
             Interlocked.Add(ref ipCounters.TxBytes, bytes);
         }
+
+        Volatile.Write(ref counters.HasPendingIpBytes, 1);
     }
 
     public void RecordProcessEvent(in ProcessLifecycleEvent lifecycleEvent)
@@ -156,9 +161,11 @@ public sealed class SessionAggregator
             _pendingCounters.Clear();
             _accumulators.Clear();
             _activePidStartTimes.Clear();
+            _exitedPidSinceSecond.Clear();
             _peakRatesByApp.Clear();
             _focusBytesByApp.Clear();
             _domainTotalsByApp.Clear();
+            _cachedDomainSummariesByApp.Clear();
             _activeSeconds = 0;
             _cumulativeRxBytes = 0;
             _cumulativeTxBytes = 0;
@@ -192,10 +199,15 @@ public sealed class SessionAggregator
                 var tx = tcpTx + udpTx;
                 if (rx == 0 && tx == 0)
                 {
-                    DrainRemoteIpCountersNoOp(counters);
+                    if (Interlocked.Exchange(ref counters.HasPendingIpBytes, 0) != 0)
+                    {
+                        DrainRemoteIpCountersNoOp(counters);
+                    }
+
                     continue;
                 }
 
+                Volatile.Write(ref counters.HasPendingIpBytes, 0);
                 tickRx += rx;
                 tickTx += tx;
 
@@ -209,6 +221,11 @@ public sealed class SessionAggregator
                     {
                         prevAcc.Exited = true;
                     }
+                }
+
+                if (lifecycle is { IsExited: false })
+                {
+                    _exitedPidSinceSecond.Remove(pid);
                 }
 
                 var key = (pid, startTimeTicks);
@@ -275,11 +292,14 @@ public sealed class SessionAggregator
                 _dnsCache?.PruneExpired();
             }
 
-            // Propagate exit notifications even if the exited process had no traffic in this tick.
+            // Propagate exit notifications even if the exited process had no traffic in this tick,
+            // and prune exited PID tracking maps after the grace period while keeping _accumulators intact.
+            List<(int Pid, ProcessLifecycleInfo Lifecycle)>? pidsToPrune = null;
             foreach (var (pid, lifecycle) in _processLifecycle)
             {
                 if (!lifecycle.IsExited)
                 {
+                    _exitedPidSinceSecond.Remove(pid);
                     continue;
                 }
 
@@ -292,6 +312,28 @@ public sealed class SessionAggregator
                     && _accumulators.TryGetValue((pid, activeStart), out var activeAcc))
                 {
                     activeAcc.Exited = true;
+                }
+
+                if (!_exitedPidSinceSecond.TryGetValue(pid, out var exitedSince))
+                {
+                    _exitedPidSinceSecond[pid] = secondOffset;
+                }
+                else if (secondOffset - exitedSince >= ExitedPruneGraceSeconds && CanPruneExitedPid(pid))
+                {
+                    pidsToPrune ??= [];
+                    pidsToPrune.Add((pid, lifecycle));
+                }
+            }
+
+            if (pidsToPrune is not null)
+            {
+                foreach (var (pid, lifecycle) in pidsToPrune)
+                {
+                    if (_processLifecycle.TryRemove(new KeyValuePair<int, ProcessLifecycleInfo>(pid, lifecycle)))
+                    {
+                        _pendingCounters.TryRemove(pid, out _);
+                        _exitedPidSinceSecond.Remove(pid);
+                    }
                 }
             }
 
@@ -372,9 +414,13 @@ public sealed class SessionAggregator
             group.Processes.Sort(static (a, b) => (b.RxBytes + b.TxBytes).CompareTo(a.RxBytes + a.TxBytes));
 
             var focusBytes = _focusBytesByApp.GetValueOrDefault(group.AppKey);
-            var topDomains = BuildDomainSummaries(
-                _domainTotalsByApp.GetValueOrDefault(group.AppKey),
-                MaxTopDomainsPerApp);
+            if (!_cachedDomainSummariesByApp.TryGetValue(group.AppKey, out var topDomains))
+            {
+                topDomains = BuildDomainSummaries(
+                    _domainTotalsByApp.GetValueOrDefault(group.AppKey),
+                    MaxTopDomainsPerApp);
+                _cachedDomainSummariesByApp[group.AppKey] = topDomains;
+            }
 
             summaries.Add(new AppTrafficSummary(
                 group.AppKey,
@@ -475,7 +521,22 @@ public sealed class SessionAggregator
 
             AddDomainBytes(tickDomains, domainKey, rx, tx);
             AddDomainBytes(cumulativeDomains, domainKey, rx, tx);
+            _cachedDomainSummariesByApp.Remove(appKey);
         }
+    }
+
+    private bool CanPruneExitedPid(int pid)
+    {
+        if (!_pendingCounters.TryGetValue(pid, out var counters))
+        {
+            return true;
+        }
+
+        return Volatile.Read(ref counters.TcpRxBytes) == 0
+            && Volatile.Read(ref counters.TcpTxBytes) == 0
+            && Volatile.Read(ref counters.UdpRxBytes) == 0
+            && Volatile.Read(ref counters.UdpTxBytes) == 0
+            && Volatile.Read(ref counters.HasPendingIpBytes) == 0;
     }
 
     private static void DrainRemoteIpCountersNoOp(PidCounters counters)
@@ -581,6 +642,7 @@ public sealed class SessionAggregator
         public long TcpTxBytes;
         public long UdpRxBytes;
         public long UdpTxBytes;
+        public int HasPendingIpBytes;
         public int RemoteIpCount;
         public ConcurrentDictionary<IpAddressKey, IpByteCounters> RemoteIpCounters { get; } = new();
     }
